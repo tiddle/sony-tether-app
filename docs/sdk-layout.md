@@ -1,27 +1,65 @@
 # How the app finds Sony's SDK
 
 Sony's licence decides whether you may ship their libraries with your app or
-whether the user installs them. We do not know yet which applies. So the app
-**finds the SDK at runtime** instead of linking it at build time. One binary then
-covers every answer.
+whether the user installs them. So the app **finds the SDK at runtime** instead of
+linking it at build time. One binary then covers every answer.
 
 | If Sony's agreement says | Deployment | Same binary? |
 |---|---|---|
 | You may distribute the runtime libraries | Installer places them in `sdk/` beside the exe | Yes |
-| You may not redistribute | Unsigned installer asks the user to point at their own SDK copy | Yes |
+| You may not redistribute | Installer asks the user to point at their own SDK copy | Yes |
 | No answer yet | Development uses `TETHER_SDK_DIR`; ship when the clause is read | Yes |
 
 A second benefit: a user whose camera firmware is newer than our build can drop in
 a newer SDK without waiting for a release, as long as our shim still works with it.
 
-## Directory layout
+## What Sony actually ships
+
+Verified against **Camera Remote SDK v2.02.00** (build `20260610a`), from the
+Windows x64 and Linux x64 packages. Both use the same shape, with a `CrAdapter/`
+subdirectory.
+
+### Windows x64
+
+```
+Cr_Core.dll                  1,057,176   main library
+Cr_Core.lib                    153,360   import library for linking
+monitor_protocol.dll         8,449,456
+monitor_protocol_pf.dll      2,911,664
+CrAdapter/Cr_PTP_USB.dll       108,960   USB transport
+CrAdapter/Cr_PTP_IP.dll        221,088   network transport
+CrAdapter/libusb-1.0.dll       148,480
+CrAdapter/libssh2.dll        2,598,400
+```
+
+### Linux x64
+
+```
+libCr_Core.so
+libmonitor_protocol.so
+libmonitor_protocol_pf.so
+CrAdapter/libCr_PTP_USB.so
+CrAdapter/libCr_PTP_IP.so
+CrAdapter/libusb-1.0.so
+CrAdapter/libssh2.so
+```
+
+Plus the public headers, which live in the sample packages under `app/CRSDK/`.
+
+## Directory layout beside our app
 
 ```
 tether-app.exe
 sdk/
   manifest.json                 lists what must be present
   tether_sdk_shim.dll           our shim, built from crates/backend-sdk/native
-  <Sony's SDK libraries>        names recorded in M1, from the real SDK
+  Cr_Core.dll                   Sony's libraries, however they got there
+  monitor_protocol.dll
+  monitor_protocol_pf.dll
+  CrAdapter/
+    Cr_PTP_USB.dll
+    libusb-1.0.dll
+    ...
 ```
 
 ## `manifest.json`
@@ -31,22 +69,27 @@ sdk/
   "schema_version": 1,
   "files": [
     "tether_sdk_shim.dll",
-    "<sony library>.dll"
+    "Cr_Core.dll",
+    "monitor_protocol.dll",
+    "monitor_protocol_pf.dll",
+    "CrAdapter/Cr_PTP_USB.dll",
+    "CrAdapter/libusb-1.0.dll"
   ],
-  "notes": "Sony Camera Remote SDK, obtained by the user"
+  "notes": "Sony Camera Remote SDK v2.02.00, obtained by the user"
 }
 ```
 
 Rules:
 
-- Entries must be plain filenames. Separators, drive letters and `..` are
-  rejected. A manifest comes from outside the program and is treated as hostile.
+- Entries are paths relative to the manifest. `CrAdapter/...` is expected, because
+  that is where Sony puts the transport adaptors.
+- Absolute paths, drive letters and `..` are rejected. A manifest comes from
+  outside the program and is treated as hostile.
 - `schema_version` must match the constant in `crates/backend-sdk/src/loader.rs`.
-- Every listed file must exist, or the app refuses to load and names the ones
-  that are missing.
+- Every listed file must exist, or the app refuses to load and names the ones that
+  are missing.
 
-Sony's filenames are not hard-coded anywhere in the source. They are recorded in
-the manifest in milestone M1, once the real SDK is in hand.
+Sony's filenames are recorded here rather than hard-coded in the source.
 
 ## Search order
 
@@ -54,14 +97,38 @@ the manifest in milestone M1, once the real SDK is in hand.
 2. `sdk/` beside the executable. This is what an installer creates.
 3. `sdk/` in the current working directory, for development.
 
-The first path that **exists** wins. If it exists but fails validation, that
-error is reported as is, because a broken `sdk/` next to the exe is the common
-real failure and a silent fallback would hide it.
+The first path that **exists** wins. If it exists but fails validation, that error
+is reported as is, because a broken `sdk/` next to the exe is the common real
+failure and a silent fallback would hide it.
+
+## Windows: two traps
+
+1. **The device driver.** Sony ships `Driver.zip` — a libusbK driver
+   (`srcameradriver.inf` and `.cat`, plus `libusbK.dll` and
+   `WdfCoInstaller01009.dll`). The camera does **not** use the in-box PTP driver on
+   Windows. Install instructions live in `RemoteSampleApp_IM_v2.02.00.pdf`.
+2. **DLL search path.** `Cr_Core.dll` loads its `CrAdapter/` siblings at runtime.
+   Before loading it, the shim must add both `sdk/` and `sdk/CrAdapter/` to the DLL
+   search path (`AddDllDirectory`, or `SetDefaultDllDirectories` plus
+   `LoadLibraryEx`). Getting this wrong produces "module not found" for a
+   dependency of a dependency, which reads like a bug in our code.
+
+The shim must also be built with the MSVC toolchain, not GNU: Sony's README
+requires the Visual C++ 2015-2022 redistributable. Rust's default
+`x86_64-pc-windows-msvc` target satisfies this.
+
+## Linux: two traps
+
+1. **`usbfs` memory.** Sony's documentation says the USB bulk transfer rate must be
+   set to 150 MB. The Linux default is 16 MB, so a 33 MP RAW transfer fails until
+   it is raised.
+2. **Device permissions.** The SDK drives the camera through libusb, so the process
+   needs access to the USB device. Either run as root or add a udev rule.
 
 ## When nothing is found
 
-The app still starts. It shows the red banner, and the log line names every path
-it tried. `SdkBackend::connect` returns the same list as an error, so a bug report
+The app still starts. It shows the red banner, and the log line names every path it
+tried. `SdkBackend::connect` returns the same list as an error, so a bug report
 carries the diagnosis.
 
 ## Packaging
@@ -74,12 +141,11 @@ carries the diagnosis.
 | SDK, user installs | `cargo xtask release` with `SONY_SDK_ROOT` set | exe, docs | Yes, once the user points `TETHER_SDK_DIR` at their SDK |
 | SDK, bundled | `cargo xtask release --bundle-sdk <dir>` | exe, docs, `sdk/` | Yes, out of the box. Only if the licence allows redistribution |
 
-Every package contains `BUILD-INFO.txt` stating the version, the commit, and whether the build can tether. Read it before publishing anything.
+Every package contains `BUILD-INFO.txt` stating the version, the commit, and whether
+the build can tether. Read it before publishing anything.
 
 ## What lands in M1
 
-- `dlopen` / `LoadLibrary` of `SHIM_FILE` from `SdkLocation::file()`.
-- A version handshake between the shim and Rust, so a stale shim is rejected with
-  a sentence instead of a crash.
-- Signature of the manifest entries: record file size and SHA-256, so a truncated
-  or wrong-architecture copy is caught before loading.
+See [m1-binding.md](m1-binding.md) for the binding design. In short: load the shim
+with `LoadLibraryEx`, check a version handshake so a stale shim fails with a
+sentence instead of a crash, then bring up a session.

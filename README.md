@@ -86,6 +86,7 @@ Both paths run the tests first, so a red build cannot reach the release page.
 | `crates/backend-sdk` | The only crate that touches Sony's SDK. C++ shim lives in `native/` |
 | `crates/camera-core/data/cameras.json` | The capability matrix: what is known per body, per feature |
 | `docs/sdk-layout.md` | How the app finds Sony's SDK at runtime, and why |
+| `docs/m1-binding.md` | The SDK binding design: real API surface, lifecycle, Windows traps |
 
 Read [PLAN.md](PLAN.md) for scope, acceptance criteria, milestones and risks.
 

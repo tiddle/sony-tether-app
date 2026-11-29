@@ -1,8 +1,9 @@
 # Plan: Sony A7 tether app
 
-**Status:** planning complete, skeleton committed, blocked on Sony SDK approval.
+**Status:** skeleton, tests and CI in place. Sony Camera Remote SDK v2.02.00 obtained.
+Next is M0.5: prove Sony's own sample drives the camera on the Windows PC.
 **Target body:** A7 IV (`ILCE-7M4`), firmware 6.02.
-**First platform:** Windows 10/11 x64.
+**First platform:** Windows 10/11 x64, which is where the camera is plugged in.
 
 ## 1. What we are building
 
@@ -15,10 +16,14 @@ The first version is deliberately small. Exposure control, focus point, hot fold
 | Decision | Choice | Reason |
 |---|---|---|
 | Camera control API | Sony Camera Remote SDK | Only supported route to live view and control on this body |
+| SDK version | v2.02.00, build `20260610a` | What the compatibility tables and filenames below were taken from |
+| Tether machine | A Windows PC, camera plugged in there | That is where the camera lives. The Linux package is used as documentation and headers only |
 | Language | Rust | Memory safety, good Windows tooling, single binary |
 | UI | `egui` / `eframe` | Pure Rust, no WebView dependency, live-view texture upload is trivial |
 | Binding style | `cxx` crate over a thin C ABI shim | The SDK is callback-based C++; the shim keeps one unsafe boundary |
-| Concurrency | Threads and `std::sync::mpsc`, no async runtime | The SDK is synchronous and callback-driven. Tokio would add cost without benefit |
+| Concurrency | Threads and `std::sync::mpsc`, no async runtime | Live view is polled and the SDK is synchronous. Tokio would add cost without benefit |
+| Live view | A worker thread polling `GetLiveViewImage` | The SDK has no push API for frames, so there is no SDK thread to reason about |
+| Windows device driver | Sony's libusbK driver must be installed | The camera does not use the in-box PTP driver on Windows |
 | Licence | MIT for our code | Cheap now, reversible while we are the sole author |
 | SDK in repo | Never | Sony's licence does not permit redistribution of headers or libraries |
 | First body | A7 IV only | Broad A7 coverage would double the scope for no MVP value |
@@ -51,6 +56,23 @@ Sony publishes no open protocol for full tethered shooting. The alternatives:
 | libgphoto2 / raw PTP | Weak or absent on Sony | Sometimes | Yes | Fallback experiment only |
 
 The SDK supports a narrow window of bodies, roughly 2020 and later. Older A7 bodies need a separate adapter if they are ever in scope.
+
+Sony's own compatibility table for v2.02.00 settles the transport question for this
+body. R, C and T are the three capabilities Sony tracks per transport:
+
+| Model | USB | Wired LAN | Wireless |
+|---|---|---|---|
+| `ILCE-7M4` (A7 IV) | all three | none | all three |
+
+So wireless is genuinely available on this body, on both Windows and Linux x64. It
+stays out of the MVP for other reasons: it is slower, the camera's access point
+drops when idle, and USB also powers the camera. Wireless is milestone M5, not a
+research problem.
+
+The Linux package is not wasted. Its API reference and headers are the same API, and
+it settled the model and transport questions above without a Windows machine.
+
+Implementation detail lives in [docs/m1-binding.md](docs/m1-binding.md).
 
 ## 5. Architecture
 
@@ -141,7 +163,8 @@ CI **cannot** build or test the SDK path. Sony's licence keeps the SDK out of a 
 | | Work | Exit test |
 |---|---|---|
 | **M0** | Finish Sony developer registration. On approval, confirm the download has Windows x64 libraries, and compare firmware 6.02 against the SDK's tested-firmware list | Sony's own sample builds and runs |
-| **M1** | `cxx` shim and `SdkBackend::connect`. Dump properties, save one live-view frame, capture one RAW | The RAW opens, and the matrix row for `ILCE-7M4` is filled in with evidence |
+| **M0.5** | On the Windows PC: install the libusbK driver, set the camera to PC Remote, build Sony's `SimpleCli` unmodified, and watch it talk to the camera | Sony's own sample drives the camera. This proves driver, settings and SDK before any of our code is involved |
+| **M1** | `cxx` shim and `SdkBackend::connect`. Dump properties, save one live-view frame, capture one RAW. Design in [docs/m1-binding.md](docs/m1-binding.md) | The RAW opens, and the matrix row for `ILCE-7M4` is filled in with evidence |
 | **M2** | Real UI: live view texture, half press and release, download worker thread, numbered filenames, thumbnails. The Last capture tab already exists; it needs real files to display | Acceptance criteria 1–3 |
 | **M3** | Unplug and replug, camera sleep and wake, USB error recovery, settings persistence, log file | Acceptance criteria 4–5 |
 | **M4** | Packaging: portable zip and installer, bundled C runtime, EULA gate, first-run note about PC Remote mode | A clean Windows machine runs it with no setup |
@@ -153,7 +176,8 @@ M0 is the only blocking step and the only one that needs an action outside this 
 
 | Risk | Effect | Mitigation |
 |---|---|---|
-| SDK approval is slow or refused | Nothing can be built | M1 is small, so it starts the day approval lands. Ask early about the redistribution terms |
+| The Windows device driver is missing or wrong | The camera is invisible to the SDK, with a confusing error | Proved in M0.5 using Sony's own sample. Onboarding documents the driver install |
+| DLL search path is wrong, so `Cr_Core.dll` cannot find its `CrAdapter/` siblings | "Module not found" for a dependency, which reads like our bug | Add both directories to the search path before loading. Called out in docs/sdk-layout.md |
 | Firmware 6.02 is newer than the SDK's tested versions | Unpredictable SDK behaviour | Check the SDK release notes first and update the SDK before debugging |
 | The SDK crashes the process on abrupt unplug | Lost session, angry user | Reconnect logic in M3. Keep the process split option open via serialisable boundary types |
 | C runtime mismatch between our build and the SDK DLLs | Silent crashes on Windows | Build with the same `/MD` runtime; test on a clean machine in M4 |
@@ -165,7 +189,7 @@ M0 is the only blocking step and the only one that needs an action outside this 
 - Exposure control, focus point, bracketing, timelapse.
 - RAW preview in the Last capture tab. Sony ARW carries a JPEG preview inside the file; extracting it is a small job, but it waits until the download path works.
 - Hot folder and Lightroom or Capture One integration.
-- Wireless in any form.
+- Wireless, even though this body supports it. Milestone M5, after USB is solid.
 - Any body except the A7 IV.
 - Persistent settings beyond the download folder.
 - i18n, theming, plugin API.

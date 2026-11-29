@@ -148,10 +148,12 @@ impl SdkLocation {
         }
 
         for name in &manifest.files {
-            if !is_plain_filename(name) {
+            if !is_safe_relative_path(name) {
                 return Err(SdkLoadError::ManifestInvalid {
                     path: manifest_path,
-                    message: format!("file entry {name:?} must be a plain filename"),
+                    message: format!(
+                        "file entry {name:?} must be a relative path inside the SDK directory"
+                    ),
                 });
             }
         }
@@ -159,7 +161,7 @@ impl SdkLocation {
         let missing: Vec<String> = manifest
             .files
             .iter()
-            .filter(|name| !dir.join(name.as_str()).is_file())
+            .filter(|name| !resolve(&dir, name).is_file())
             .cloned()
             .collect();
 
@@ -181,18 +183,32 @@ impl SdkLocation {
 
     /// Full path of one file listed in the manifest.
     pub fn file(&self, name: &str) -> PathBuf {
-        self.dir.join(name)
+        resolve(&self.dir, name)
     }
 }
 
-/// A manifest entry must be a bare filename. No separators, no drive letters, no
-/// `..`. A manifest is data from outside the program and is treated as hostile.
-fn is_plain_filename(name: &str) -> bool {
-    !name.is_empty()
-        && !name.contains(['/', '\\'])
-        && name != "."
-        && name != ".."
-        && !name.contains(':')
+/// Sony ships part of the runtime in a subdirectory (Windows and Linux both use
+/// `CrAdapter/`), so manifest entries may be relative paths. They may not escape
+/// the SDK directory: no absolute paths, no drive letters, no `..`. A manifest is
+/// data from outside the program and is treated as hostile.
+fn is_safe_relative_path(name: &str) -> bool {
+    if name.is_empty() || name.starts_with('/') || name.starts_with('\\') || name.contains(':') {
+        return false;
+    }
+
+    name.replace('\\', "/")
+        .split('/')
+        .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// Manifest entries use forward slashes, as they appear in Sony's packages. Turn
+/// one into a path this platform understands.
+fn resolve(dir: &Path, name: &str) -> PathBuf {
+    let mut path = dir.to_path_buf();
+    for part in name.replace('\\', "/").split('/') {
+        path.push(part);
+    }
+    path
 }
 
 fn join_paths(paths: &[PathBuf]) -> String {
@@ -299,12 +315,57 @@ mod tests {
     }
 
     #[test]
-    fn plain_filenames_are_recognised() {
-        assert!(is_plain_filename("tether_sdk_shim.dll"));
-        assert!(is_plain_filename("libtether_sdk_shim.so"));
-        assert!(!is_plain_filename("../x.dll"));
-        assert!(!is_plain_filename(r"C:\x.dll"));
-        assert!(!is_plain_filename("a/b"));
-        assert!(!is_plain_filename(""));
+    fn accepts_the_subdirectory_sony_actually_ships() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("CrAdapter")).unwrap();
+        std::fs::write(tmp.path().join("Cr_Core.dll"), b"x").unwrap();
+        std::fs::write(tmp.path().join("CrAdapter/Cr_PTP_USB.dll"), b"x").unwrap();
+        write_manifest(
+            tmp.path(),
+            r#"{"schema_version":1,"files":["Cr_Core.dll","CrAdapter/Cr_PTP_USB.dll"]}"#,
+        );
+
+        let location = SdkLocation::from_dir(tmp.path()).unwrap();
+        assert!(location.file("CrAdapter/Cr_PTP_USB.dll").is_file());
+    }
+
+    #[test]
+    fn reports_a_file_missing_from_a_subdirectory() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("CrAdapter")).unwrap();
+        write_manifest(
+            tmp.path(),
+            r#"{"schema_version":1,"files":["CrAdapter/libusb-1.0.dll"]}"#,
+        );
+
+        match SdkLocation::from_dir(tmp.path()) {
+            Err(SdkLoadError::MissingFiles { missing, .. }) => {
+                assert_eq!(missing, vec!["CrAdapter/libusb-1.0.dll".to_owned()]);
+            }
+            other => panic!("expected MissingFiles, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn manifest_paths_must_stay_inside_the_directory() {
+        assert!(is_safe_relative_path("tether_sdk_shim.dll"));
+        assert!(is_safe_relative_path("CrAdapter/Cr_PTP_USB.dll"));
+        assert!(is_safe_relative_path(r"CrAdapter\Cr_PTP_USB.dll"));
+        assert!(!is_safe_relative_path(""));
+        assert!(!is_safe_relative_path("../x.dll"));
+        assert!(!is_safe_relative_path("CrAdapter/../../x.dll"));
+        assert!(!is_safe_relative_path("/etc/passwd"));
+        assert!(!is_safe_relative_path(r"C:\x.dll"));
+        assert!(!is_safe_relative_path("a//b"));
+        assert!(!is_safe_relative_path("./x.dll"));
+    }
+
+    #[test]
+    fn forward_slashes_become_platform_separators() {
+        let path = resolve(Path::new("/sdk"), r"CrAdapter\libusb-1.0.dll");
+        assert_eq!(
+            path,
+            Path::new("/sdk").join("CrAdapter").join("libusb-1.0.dll")
+        );
     }
 }
