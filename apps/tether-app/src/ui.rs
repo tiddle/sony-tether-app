@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use backend_sdk::{SDK_CONFIGURED, SdkBackend};
+use backend_sdk::{SdkBackend, sdk_status};
 use camera_core::{
     BackendEvent, ButtonState, CameraBackend, CameraCapabilities, CameraInfo, CapturedImage,
     FeatureSupport, FrameRef, Session,
@@ -53,6 +53,9 @@ pub struct TetherApp {
     status: Status,
     info: Option<CameraInfo>,
     capabilities: CameraCapabilities,
+    /// Why the SDK is unusable, if it is. Shown as a banner so the reason is
+    /// never a mystery.
+    sdk_problem: Option<String>,
 
     session: Session,
     folder_text: String,
@@ -96,6 +99,7 @@ impl TetherApp {
             status: Status::Disconnected,
             info: None,
             capabilities,
+            sdk_problem: None,
             session: Session::new(&root, "capture"),
             folder_text: root.display().to_string(),
             last_frame: None,
@@ -106,8 +110,13 @@ impl TetherApp {
         };
 
         app.push_log(format!("backend: {}", app.backend.name()));
-        if !SDK_CONFIGURED {
-            app.push_log("Sony SDK not configured in this build (SONY_SDK_ROOT unset)".into());
+        match sdk_status() {
+            Ok(location) => app.push_log(format!("Sony SDK found at {}", location.dir().display())),
+            Err(err) => {
+                let problem = err.to_string();
+                app.push_log(format!("Sony SDK not usable: {problem}"));
+                app.sdk_problem = Some(problem);
+            }
         }
         if let Some(path) = &newest {
             app.push_log(format!("showing the newest capture: {}", path.display()));
@@ -286,11 +295,20 @@ impl TetherApp {
             ui.colored_label(colour, text);
         });
 
-        if !SDK_CONFIGURED {
+        if let Some(problem) = self.sdk_problem.clone() {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
                     egui::Color32::LIGHT_RED,
-                    "This build has no Sony SDK. Set SONY_SDK_ROOT and rebuild to talk to a camera.",
+                    format!("No usable Sony SDK: {problem}"),
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Put the shim and Sony's libraries in an sdk folder beside the app, \
+                         or set TETHER_SDK_DIR. See docs/sdk-layout.md.",
+                    )
+                    .weak(),
                 );
             });
         }

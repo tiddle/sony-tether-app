@@ -20,7 +20,7 @@ The first version is deliberately small. Exposure control, focus point, hot fold
 | Tether machine | A Windows PC, camera plugged in there | That is where the camera lives. The Linux package is used as documentation and headers only |
 | Language | Rust | Memory safety, good Windows tooling, single binary |
 | UI | `egui` / `eframe` | Pure Rust, no WebView dependency, live-view texture upload is trivial |
-| Binding style | `cxx` crate over a thin C ABI shim | The SDK is callback-based C++; the shim keeps one unsafe boundary |
+| Binding style | A thin C ABI shim, loaded at runtime with `libloading` | The SDK is already flat `extern "C"`; the shim keeps every C++ type on its side, and runtime loading keeps the app startable without the SDK. See [docs/m1-binding.md](docs/m1-binding.md) |
 | Concurrency | Threads and `std::sync::mpsc`, no async runtime | Live view is polled and the SDK is synchronous. Tokio would add cost without benefit |
 | Live view | A worker thread polling `GetLiveViewImage` | The SDK has no push API for frames, so there is no SDK thread to reason about |
 | Windows device driver | Sony's libusbK driver must be installed | The camera does not use the in-box PTP driver on Windows |
@@ -163,11 +163,11 @@ CI **cannot** build or test the SDK path. Sony's licence keeps the SDK out of a 
 | | Work | Exit test |
 |---|---|---|
 | **M0** | Finish Sony developer registration. On approval, confirm the download has Windows x64 libraries, and compare firmware 6.02 against the SDK's tested-firmware list | Sony's own sample builds and runs |
-| **M0.5** | On the Windows PC: install the libusbK driver, set the camera to PC Remote, build Sony's `SimpleCli` unmodified, and watch it talk to the camera | Sony's own sample drives the camera. This proves driver, settings and SDK before any of our code is involved |
-| **M1** | `cxx` shim and `SdkBackend::connect`. Dump properties, save one live-view frame, capture one RAW. Design in [docs/m1-binding.md](docs/m1-binding.md) | The RAW opens, and the matrix row for `ILCE-7M4` is filled in with evidence |
+| **M0.5** | On the Windows PC: install the Sony driver, set the camera to PC Remote, build Sony's `SimpleCli` unmodified, and watch it talk to the camera | Sony's own sample drives the camera. This proves driver, settings and SDK before any of our code is involved |
+| **M1** | **Shim written and validated against the real library.** Connect, device info, property dump, live view, half press and release are all wired. Remaining: run it against the camera, and fill in the matrix row | The property dump matches the camera's menus, live view appears, and one RAW lands on disk |
 | **M2** | Real UI: live view texture, half press and release, download worker thread, numbered filenames, thumbnails. The Last capture tab already exists; it needs real files to display | Acceptance criteria 1–3 |
 | **M3** | Unplug and replug, camera sleep and wake, USB error recovery, settings persistence, log file | Acceptance criteria 4–5 |
-| **M4** | Packaging: portable zip and installer, bundled C runtime, EULA gate, first-run note about PC Remote mode | A clean Windows machine runs it with no setup |
+| **M4** | **Onboarding is the feature.** One installer that also installs the camera driver, no developer tools required, an in-app checklist that ticks off the camera settings as they are done, and a plain-language troubleshooting page (`docs/windows-setup.md`) | A photographer who has never opened a terminal goes from download to first tethered frame without help |
 | **M5** | Wireless, and any second body. Only after M4 ships | Not committed |
 
 M0 is the only blocking step and the only one that needs an action outside this repository.
@@ -195,3 +195,16 @@ M0 is the only blocking step and the only one that needs an action outside this 
 - i18n, theming, plugin API.
 
 Adding any of these before M4 ships is a scope change, not a detail.
+
+## 12. Two audiences, two kinds of documentation
+
+A recurring risk on this project is writing for the wrong reader. Keep them
+apart:
+
+| Reader | They need | Where it lives |
+|---|---|---|
+| A photographer | Two camera settings and a driver. No terminals, no build tools, no licence PDFs | `docs/windows-setup.md` |
+| A developer | Headers, ABI, call sequences, packaging rules | `docs/m1-binding.md`, `docs/sdk-layout.md`, `crates/backend-sdk/native/README.md` |
+
+If a photographer-facing page needs to mention Visual Studio, CMake or Rust, the
+page is wrong and so is the packaging.

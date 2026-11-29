@@ -1,142 +1,148 @@
 # M1: the Sony SDK binding
 
-Written from the real headers in Camera Remote SDK **v2.02.00**, not from guesswork.
-Everything below can be checked against `SimpleCli/app/CRSDK/*.h`.
+Status: **written and validated against the real library** on Linux — the shim
+loads, `Init` succeeds, enumeration returns cleanly, `Release` runs. Waiting on a
+camera to prove the interesting half.
 
-## What the SDK is
+Everything below is checked against Camera Remote SDK **v2.02.00** headers and
+against Sony's own `SimpleCli` sample, not guessed.
 
-A flat set of `extern "C"` functions exported from `Cr_Core.dll`:
+## The shape
 
-```c
-bool       Init(CrInt32u logtype);
-bool       Release();
-CrError    EnumCameraObjects(ICrEnumCameraObjectInfo** out, CrInt8u timeoutSec);
-CrError    Connect(ICrCameraObjectInfo* info, IDeviceCallback* cb,
-                   CrDeviceHandle* handle,
-                   CrSdkControlMode mode, CrReconnectingSet reconnect, ...);
-CrError    Disconnect(CrDeviceHandle handle);
-CrError    ReleaseDevice(CrDeviceHandle handle);
-CrError    GetDeviceProperties(CrDeviceHandle, CrDeviceProperty** out, CrInt32* n);
-CrError    SetDeviceProperty(CrDeviceHandle, CrDeviceProperty* property);
-CrError    SendCommand(CrDeviceHandle, CrInt32u commandId, CrCommandParam param);
-CrError    GetLiveViewImageInfo(CrDeviceHandle, CrImageInfo* info);
-CrError    GetLiveViewImage(CrDeviceHandle, CrImageDataBlock* image);
-CrError    GetContentsHandleList(CrDeviceHandle, CrFolderHandle, CrContentHandle**, CrInt32u*);
-CrError    GetContentsDetailInfo(CrDeviceHandle, CrContentHandle, CrMtpContentsInfo*);
-CrError    PullContentsFile(CrDeviceHandle, CrContentHandle, CrPropertyStillImageTransSize, CrChar* path, CrChar* fileName);
+```
+camera-core  ←  backend-sdk  ←  ffi.rs  ←  tether_sdk_shim.{dll,so}  ←  Cr_Core
+                                 libloading        C ABI                 Sony
 ```
 
-The arguments are C++ **classes**, not plain structs: `CrImageDataBlock`,
-`CrImageInfo`, `ICrCameraObjectInfo`, `CrDeviceProperty`. They have constructors and
-getters, and some are allocated by the SDK and freed by it.
-
-Three consequences:
-
-1. **The shim must be C++.** A pure C ABI cannot construct a `CrImageDataBlock`.
-2. **We bind a flat C ABI of our own**, wrapped by the `cxx` crate. The shim is
-   about twenty functions, not the whole API.
-3. **Ownership matters.** Anything the SDK allocates comes with a matching
-   `Release…` call. Miss one and the leak is invisible until a long session.
-
-The one C++ interface we implement ourselves is `IDeviceCallback`, an abstract class
-with virtual methods:
-
-| Callback | What it tells us |
+| Piece | File |
 |---|---|
-| `OnConnected(version)` | session is up |
-| `OnDisconnected(error)` | session ended, with a code |
-| `OnPropertyChanged()` / `OnPropertyChangedCodes(n, codes)` | re-read properties |
-| `OnNotifyContentsTransfer(notify, handle, filename)` | a new image exists on the card |
-| `OnCompleteDownload(filename, type)` | a download finished |
-| `OnNotifyPostViewImage(filename, size)` | the just-taken image, for instant review |
-| `OnWarning(warning)` / `OnError(error)` | something went wrong |
-| `OnCompleteOperation(code, result)` | an async command finished |
+| C ABI contract | `crates/backend-sdk/native/tether_shim.h` |
+| C++ implementation | `crates/backend-sdk/native/tether_shim.cpp` |
+| Build | `crates/backend-sdk/native/CMakeLists.txt`, or `cargo xtask shim` |
+| Rust loader | `crates/backend-sdk/src/ffi.rs` |
+| Backend | `crates/backend-sdk/src/lib.rs` |
 
-## Lifecycle
+## Two decisions worth recording
 
-```
-Init  →  EnumCameraObjects  →  Connect  →  [ session ]  →  Disconnect  →  ReleaseDevice  →  Release
-```
+**The shim is loaded at runtime, not linked.** `ffi.rs` uses `libloading`. If we
+linked it, a missing SDK would stop the app from starting at all, with a loader
+error instead of a sentence a person can act on. Runtime loading also means the
+same binary works whether Sony's libraries ship with us or the user installs them,
+which keeps the licence question open.
 
-- `Init` and `Release` are process-global. One session per process, guarded by a
-  mutex. Two cameras means revisiting this.
-- `Connect` keeps a pointer to our `IDeviceCallback`. The callback object must
-  outlive the session, so the shim owns it and frees it on disconnect.
-- `CrReconnecting_ON` asks the SDK to recover a dropped connection itself. Whether
-  that is enough for unplug and replug is a question for M3 — test it, do not
-  assume it.
+**No `cxx` crate.** The plan said to use `cxx`. It turns out Sony's SDK is already
+a flat `extern "C"` surface — the C++ is only in the argument types — so the shim
+exposes plain C and Rust declares `extern "C"` directly. `cxx` would add a
+generator and a build-time C++ dependency for nothing. The one C++ interface we
+must implement, `IDeviceCallback`, never crosses the boundary; the shim turns it
+into a C function pointer callback.
 
-## Live view is polled, not pushed
+## The ABI
 
-This is the single most useful thing found in the headers:
+Thirteen functions. Every one returns 0 for success or a negative code, apart from
+the ones that fill a buffer, which return the number of bytes written.
 
 ```c
-GetLiveViewImageInfo(handle, &info);   // width, height, buffer size
-image.SetSize(info.GetBufferSize());
-image.SetData(buffer);                 // our buffer
-GetLiveViewImage(handle, &image);      // fills it
-image.GetImageSize(); image.GetImageData();
+int32_t tether_abi_version(void);
+int32_t tether_init(void);
+void    tether_release(void);
+int32_t tether_enum_cameras(char* buf, int32_t len, int32_t timeout_sec);
+int32_t tether_connect(int32_t index, tether_event_cb cb, void* user);
+int32_t tether_disconnect(void);
+int32_t tether_device_info(char* buf, int32_t len);
+int32_t tether_properties(char* buf, int32_t len);
+int32_t tether_live_view_info(int32_t* width, int32_t* height, int32_t* buffer_size);
+int32_t tether_live_view(uint8_t* buf, int32_t len, int32_t* out_size, uint32_t* out_frame_no);
+int32_t tether_focus_lock(int32_t on);
+int32_t tether_shutter(void);
+const char* tether_last_error(void);
 ```
 
-So live view is a **loop**, not a callback. That means:
+`tether_abi_version` exists because there is no compile-time check across a
+runtime-loaded boundary. The Rust side refuses a shim whose version it does not
+know, which turns "mysterious crash" into "rebuild the shim".
 
-- One worker thread, one pre-allocated buffer, reused every frame.
-- Frames go into the existing `BackendEvent::Frame` channel; the worker drops a
-  frame when the previous one has not been consumed, so a slow UI cannot build a
-  backlog.
-- No SDK-owned thread for the highest-rate path, which removes the worst
-  thread-safety puzzle.
-
-## Commands
-
-- Half press and full press: `SendCommand` with the S1/S2 control code
-  (`CrControlCode_S1AndS2Button`) and the release code (`CrControlCode_Release`).
-  Exact semantics — what counts as half, what completes a shot — get confirmed on
-  the camera in M1, using `SimpleCli` as the reference for call order.
-- Properties: read with `GetDeviceProperties`, free with `ReleaseDeviceProperties`,
-  write with `SetDeviceProperty`. Per-body availability still has to be probed; the
-  capability matrix is unchanged by any of this.
-
-## Capture and download
-
-- `OnNotifyContentsTransfer` or polling `GetContentsHandleList` finds the new item.
-- `PullContentsFile(..., CrPropertyStillImageTransSize_Original, path, fileName)`
-  writes the original file to a path we choose. That maps straight onto
-  `CameraBackend::download(image, dest)`.
-- `OnNotifyPostViewImage(filename, size)` hands us the just-taken image for review.
-  That is the native version of the **Last capture** tab, and it is the natural way
-  to make that tab show the shot within a second instead of after a 30 MB download.
-
-## Rust side
+## Lifecycle, from Sony's samples
 
 ```
-crates/backend-sdk/
-  src/lib.rs        CameraBackend implementation, worker thread, command queue
-  src/loader.rs     runtime discovery and manifest validation   [done]
-  src/ffi.rs        cxx bridge: the flat C ABI, ~20 functions    [M1]
-  native/shim.cpp   IDeviceCallback implementation, buffer ownership, callbacks
-  native/shim.h     the C ABI
+Init → EnumCameraObjects → Connect → [ session ] → Disconnect → ReleaseDevice → Release
 ```
 
-Rules:
+- `Init` and `Release` are process-global, so one session per process is the
+  honest model. Two cameras means revisiting this.
+- `Connect` keeps a pointer to our `IDeviceCallback`. The shim owns that object
+  and frees it on disconnect.
+- `CrReconnecting_ON` lets the SDK attempt its own recovery. Whether that is
+  enough for unplug and replug is an M3 question — test it, do not assume it.
 
-- Every SDK call happens on one thread. The SDK is not documented as thread-safe.
-  Commands from the UI go through a queue and are executed by that thread.
-- No `unsafe` outside `ffi.rs`.
-- A panic must never cross the C ABI boundary. Callbacks catch and log.
+### Half press and release
 
-## Windows specifics that will bite
+Straight from `app/afShooting.cpp`:
 
-1. **The device driver.** Sony ships a libusbK driver. The camera will not use the
-   in-box PTP driver on Windows. Onboarding has to cover it.
-2. **DLL search path.** `Cr_Core.dll` loads `CrAdapter/` siblings at runtime. Add
-   both directories to the search path before loading.
-3. **Same runtime.** Build the shim with MSVC, matching the Visual C++ 2015-2022
-   redistributable that Sony's README requires. Use `x86_64-pc-windows-msvc`, never
-   the GNU toolchain.
+```
+half press → read property CrDeviceProperty_S1, set CrLockIndicator_Locked, write it back
+release    → SendCommand(CrCommandId_Release, Down); 35 ms; SendCommand(..., Up)
+```
 
-## First task in M1
+### Live view is polled
 
-Build `SimpleCli` as shipped, unmodified, and watch it talk to the camera. That
-proves the driver, the SDK, and the camera settings before a line of our own code is
-involved. Only then replace its `main()` with our ABI.
+`GetLiveViewImageInfo` gives width, height and buffer size. `GetLiveViewImage`
+fills a buffer we own. There is no frame callback, so `lib.rs` runs one thread
+that reuses one buffer and drops frames it cannot keep up with. The same buffer is
+sized once, at connect, and a buffer above 32 MB is refused as a shim bug rather
+than allocated.
+
+## What running the real library taught us
+
+Things no amount of reading would have produced:
+
+1. **Enumeration with no camera returns `CrError_Adaptor_Create` (0x8703)**, not an
+   empty list. The shim now maps that to an empty list, so the app shows its
+   setup checklist instead of an error code.
+2. **The SDK's types are split across namespaces.** `CrChar`, `CrInt32u` and
+   friends are global; `CrError`, `CrDeviceHandle`, `CrDeviceProperty` and
+   everything else are in `namespace SCRSDK`. Getting this wrong is a page of
+   compiler errors.
+3. **`CrChar` is `char` only when `UNICODE` is not defined.** The shim has a
+   `static_assert` so a build with the wrong flag fails immediately instead of
+   corrupting strings.
+4. **Sony's Linux library needs `libxml2.so.2`.** Ubuntu 26.04 ships
+   `libxml2.so.16`, so the Linux SDK does not load there without help. Another
+   reason Windows, where the camera actually is, stays primary.
+
+## Testing
+
+Without a camera:
+
+```
+cargo test --workspace
+```
+
+With an SDK directory (the shim plus Sony's libraries):
+
+```
+TETHER_TEST_SDK_DIR=~/sony-crsdk/test-sdk cargo test -p backend-sdk -- --nocapture
+```
+
+That second command loads the real shim, calls `Init`, enumerates and releases.
+CI cannot run it: hosted runners have no SDK, by design.
+
+## Threading
+
+- The shim holds one mutex over every SDK call, because the SDK is not documented
+  as thread-safe. The live-view thread and the UI thread therefore never overlap
+  inside Sony's code.
+- Callbacks arrive on SDK threads. `IDeviceCallback` forwards them without
+  holding the mutex, because the Rust side may call back into the shim.
+- The Rust callback is `extern "C"` and must not panic. It copies the C string,
+  sends on a channel, and drops the result.
+
+## What M2 adds
+
+- `PullContentsFile(handle, contentHandle, CrPropertyStillImageTransSize_Original, dir, name)`
+  for download. The plan is a `tether_pull_content` function in the shim.
+- `OnNotifyPostViewImage(filename, size)` already arrives as a shim event. Wiring
+  it to the Last capture tab is what makes that tab show the shot within a second
+  instead of after a 30 MB transfer.
+- Firmware version, which lives in a device property rather than in
+  `tether_device_info`. The property dump is the place to find it.

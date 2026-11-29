@@ -31,6 +31,12 @@ pub enum TetherError {
     #[error("configuration error: {0}")]
     Config(String),
 
+    /// Setup the user has to fix: missing SDK, missing driver, camera not in the
+    /// right mode. The message is written to be shown as-is, so it should say
+    /// what to do rather than what failed.
+    #[error("{0}")]
+    Setup(String),
+
     /// Writing to the local disk failed.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),

@@ -23,6 +23,7 @@ fn main() {
 
     let outcome = match args.first().map(String::as_str) {
         Some("release") => release(&args[1..]),
+        Some("shim") => shim(&args[1..]),
         Some("help") | Some("-h") | Some("--help") | None => {
             usage();
             Ok(())
@@ -43,7 +44,11 @@ cargo xtask <command>
 
 Commands
   release              Build and package a release zip into {DIST}/
+  shim                 Build the Sony SDK shim (needs SONY_SDK_ROOT and cmake)
   help                 Show this text
+
+Options for `shim`
+  --sdk-root <dir>     Where the SDK is, if SONY_SDK_ROOT is not set
 
 Options for `release`
   --bundle-sdk <dir>   Copy the runtime SDK directory into the package as sdk/.
@@ -79,12 +84,13 @@ fn release(args: &[String]) -> Result<(), String> {
         .unwrap_or(false);
 
     if !sdk_at_build_time && !options.allow_stub {
-        return Err(format!(
+        return Err(
             "SONY_SDK_ROOT is not set, so this build could not tether a camera.\n\n\
              Set SONY_SDK_ROOT to the extracted Sony Camera Remote SDK to build a working \
              release, or pass --allow-stub to package a build that is named as unable to.\n\
              See docs/sdk-layout.md for the three distribution modes."
-        ));
+                .to_owned(),
+        );
     }
 
     if !options.no_build {
@@ -169,6 +175,97 @@ fn parse_release_options(args: &[String]) -> Result<ReleaseOptions, String> {
     }
 
     Ok(options)
+}
+
+/// Build the C++ shim that talks to Sony's SDK.
+///
+/// Kept here rather than in a shell script so Windows and Linux behave the same,
+/// and so the failure messages can explain the SDK directory layout.
+fn shim(args: &[String]) -> Result<(), String> {
+    let mut root = env::var("SONY_SDK_ROOT").unwrap_or_default();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--sdk-root" => {
+                index += 1;
+                root = args
+                    .get(index)
+                    .ok_or("--sdk-root needs a directory path after it")?
+                    .clone();
+            }
+            other => return Err(format!("unknown option {other:?}; try `cargo xtask help`")),
+        }
+        index += 1;
+    }
+
+    if root.trim().is_empty() {
+        return Err("SONY_SDK_ROOT is not set.\n\n\
+             Point it at a directory containing include/CRSDK (the public headers) and lib/ \
+             (Cr_Core.lib and the DLLs, or libCr_Core.so and friends).\n\
+             The headers live in Sony's sample package under app/CRSDK.\n\
+             See crates/backend-sdk/native/README.md."
+            .to_owned());
+    }
+    if !Path::new(&root).join("include").join("CRSDK").is_dir() {
+        return Err(format!(
+            "{root} has no include/CRSDK directory, so the headers are not there.\n\
+             See crates/backend-sdk/native/README.md for the layout."
+        ));
+    }
+
+    let build_dir = Path::new("target").join("shim");
+    run(
+        Command::new("cmake")
+            .arg("-S")
+            .arg("crates/backend-sdk/native")
+            .arg("-B")
+            .arg(&build_dir)
+            .arg(format!("-DSONY_SDK_ROOT={root}"))
+            .arg("-DCMAKE_BUILD_TYPE=Release"),
+        "cmake configure",
+    )?;
+    run(
+        Command::new("cmake")
+            .arg("--build")
+            .arg(&build_dir)
+            .arg("--config")
+            .arg("Release"),
+        "cmake build",
+    )?;
+
+    let name = if cfg!(windows) {
+        "tether_sdk_shim.dll"
+    } else if cfg!(target_os = "macos") {
+        "libtether_sdk_shim.dylib"
+    } else {
+        "libtether_sdk_shim.so"
+    };
+
+    let candidates = [build_dir.join(name), build_dir.join("Release").join(name)];
+    let artifact = candidates
+        .iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| format!("cmake finished but produced no {name}"))?;
+
+    println!("\nbuilt {}", artifact.display());
+    println!("\nnext: put it beside Sony's libraries in the runtime SDK directory:");
+    println!("  sdk/\n    manifest.json\n    {name}\n    Cr_Core.dll ...\n    CrAdapter/...");
+    println!(
+        "\nSee docs/sdk-layout.md. Test it with:\n  \
+             TETHER_TEST_SDK_DIR=<that directory> cargo test -p backend-sdk\n"
+    );
+    Ok(())
+}
+
+fn run(command: &mut Command, what: &str) -> Result<(), String> {
+    let status = command
+        .status()
+        .map_err(|err| format!("{what} could not start: {err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{what} failed with {status}"))
+    }
 }
 
 fn build_release() -> Result<(), String> {

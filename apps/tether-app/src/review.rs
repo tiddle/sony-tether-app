@@ -84,8 +84,7 @@ impl PhotoView {
         let available = ui.available_size();
         let scale = (available.x / self.pixels.x)
             .min(available.y / self.pixels.y)
-            .min(1.0)
-            .max(0.05);
+            .clamp(0.05, 1.0);
         let target = self.pixels * scale;
 
         ui.with_layout(

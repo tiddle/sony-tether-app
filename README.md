@@ -44,6 +44,19 @@ cargo run -p tether-app
 
 The binary is `target\release\tether-app.exe`.
 
+## Building the SDK shim
+
+The app talks to the camera through a small C++ shim, loaded at runtime. Building
+it needs Sony's SDK:
+
+```powershell
+$env:SONY_SDK_ROOT = "C:\path\to\sdk"   # contains include/CRSDK and lib
+cargo xtask shim
+```
+
+The app itself never needs the SDK to *build*: without it, it still starts and says
+what is missing. See [docs/m1-binding.md](docs/m1-binding.md).
+
 ## Release build
 
 ```powershell
@@ -86,7 +99,9 @@ Both paths run the tests first, so a red build cannot reach the release page.
 | `crates/backend-sdk` | The only crate that touches Sony's SDK. C++ shim lives in `native/` |
 | `crates/camera-core/data/cameras.json` | The capability matrix: what is known per body, per feature |
 | `docs/sdk-layout.md` | How the app finds Sony's SDK at runtime, and why |
-| `docs/m1-binding.md` | The SDK binding design: real API surface, lifecycle, Windows traps |
+| `docs/m1-binding.md` | The SDK binding: the C ABI, call sequences, Windows traps |
+| `docs/windows-setup.md` | The photographer-facing setup page. No build tools mentioned, on purpose |
+| `crates/backend-sdk/native/` | The C++ shim: the only code that touches Sony's headers |
 
 Read [PLAN.md](PLAN.md) for scope, acceptance criteria, milestones and risks.
 

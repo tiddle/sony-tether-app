@@ -1,43 +1,166 @@
 //! The Sony Camera Remote SDK backend.
 //!
-//! Today this crate contains the shape of the backend and nothing else: every
-//! camera command returns an error. That is intentional. The real binding lands
-//! in milestone M1, when the SDK is available, and it replaces the bodies of the
-//! `CameraBackend` methods below.
+//! Sony's SDK is C++ and licensed in a way that keeps its files out of this
+//! repository. So the shape is:
 //!
-//! Two rules apply to everything added here:
+//! ```text
+//! camera-core  ←  this crate  ←  ffi.rs  ←  tether_sdk_shim.{dll,so}  ←  Cr_Core
+//! ```
 //!
-//! 1. No Sony header, library or documentation file is ever committed. The build
-//!    reads `SONY_SDK_ROOT` (see `build.rs`).
-//! 2. The C++ interop lives in `native/` behind a C ABI, wrapped by the `cxx`
-//!    crate. This file must stay free of `unsafe` that touches the SDK directly.
-//! 3. Sony's libraries are found at **runtime**, not linked at build time. Sony's
-//!    licence decides whether they ship with the app or the user installs them,
-//!    and one binary covers both answers. See `loader` and `docs/sdk-layout.md`.
+//! `loader` finds a directory at runtime, `ffi` loads the shim from it, and the
+//! `CameraBackend` implementation below turns shim calls and callbacks into the
+//! events the app already understands.
+//!
+//! Three rules hold this together:
+//!
+//! 1. No Sony header, library or sample is ever committed. See `docs/sdk-layout.md`.
+//! 2. `ffi.rs` is the only module with `unsafe`. This file has none.
+//! 3. Every SDK call is serialised. The shim holds one mutex over the SDK, so
+//!    the live-view thread and the UI thread cannot overlap inside Sony's code.
 
+pub mod ffi;
 pub mod loader;
 
-use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
-use camera_core::{BackendEvent, ButtonState, CameraBackend, CapturedImage, Result, TetherError};
+use camera_core::{
+    BackendEvent, ButtonState, CameraBackend, CameraInfo, CapturedImage, FrameRef, LiveViewFrame,
+    Result, TetherError,
+};
 
-/// True when this build found the SDK. False means the stub is compiled in.
-pub const SDK_CONFIGURED: bool = cfg!(sony_sdk);
+/// Live-view pacing. Thirty frames a second is smooth and leaves the machine
+/// alone; the camera cannot usefully go faster over USB anyway.
+const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+
+/// How long the SDK may spend looking for cameras.
+const ENUM_TIMEOUT_SEC: i32 = 3;
+
+/// A frame larger than this is a shim bug, not a photograph. Refusing it beats
+/// allocating until the machine swaps.
+const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+
+/// Where shim events are delivered. One session per process, because Sony's
+/// `Init` and `Release` are process-global.
+static EVENTS: Mutex<Option<Sender<BackendEvent>>> = Mutex::new(None);
+
+/// Can we see an SDK directory right now? Used by the UI to explain itself.
+pub fn sdk_status() -> std::result::Result<loader::SdkLocation, loader::SdkLoadError> {
+    loader::SdkLocation::discover()
+}
+
+/// The shim file this build expects, for messages and tests.
+pub fn shim_file_name() -> &'static str {
+    ffi::shim_file_name()
+}
 
 /// The Sony backend. One instance owns at most one camera session.
-#[derive(Debug, Default)]
 pub struct SdkBackend {
-    connected: bool,
+    info: Option<CameraInfo>,
+    worker: Option<Worker>,
+    events: Option<Sender<BackendEvent>>,
+}
+
+/// The live-view thread, and the switch that stops it.
+struct Worker {
+    stop: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+}
+
+impl Default for SdkBackend {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SdkBackend {
     pub fn new() -> Self {
-        Self { connected: false }
+        Self {
+            info: None,
+            worker: None,
+            events: None,
+        }
     }
 
-    fn pending(operation: &'static str) -> TetherError {
-        TetherError::Unimplemented(operation)
+    fn emit(&self, event: BackendEvent) {
+        if let Some(sender) = &self.events {
+            let _ = sender.send(event);
+        }
+    }
+
+    /// Start polling live view on its own thread.
+    ///
+    /// The thread exists so a slow frame can never block the UI, and so the
+    /// camera is drained even while the app is busy drawing.
+    fn start_live_view(&mut self, shim: &'static ffi::Shim, info: &CameraInfo) -> Result<()> {
+        let (width, height, buffer_size) = shim.live_view_info()?;
+        if buffer_size <= 0 || buffer_size as usize > MAX_FRAME_BYTES {
+            return Err(TetherError::Camera(format!(
+                "the camera reported a live-view buffer of {buffer_size} bytes, which is not \
+                 something we will allocate"
+            )));
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let events = self.events.clone();
+        let label = info.model.clone();
+
+        let handle = thread::Builder::new()
+            .name("live-view".to_owned())
+            .spawn(move || {
+                let mut buffer = vec![0u8; buffer_size as usize];
+                let mut last_frame = u32::MAX;
+                let mut failures = 0u32;
+
+                while !flag.load(Ordering::Relaxed) {
+                    match shim.live_view(&mut buffer) {
+                        Ok((0, _)) => {}
+                        Ok((_size, frame_no)) if frame_no == last_frame => {}
+                        Ok((size, frame_no)) => {
+                            last_frame = frame_no;
+                            failures = 0;
+                            let pixels = buffer[..size].to_vec();
+                            let frame: FrameRef = Arc::new(LiveViewFrame {
+                                width: width as u32,
+                                height: height as u32,
+                                jpeg: pixels,
+                            });
+                            if let Some(sender) = &events {
+                                let _ = sender.send(BackendEvent::Frame(frame));
+                            }
+                        }
+                        Err(err) => {
+                            failures += 1;
+                            if failures == 1 || failures % 60 == 0 {
+                                if let Some(sender) = &events {
+                                    let _ = sender.send(BackendEvent::Log(format!(
+                                        "live view for {label}: {err}"
+                                    )));
+                                }
+                            }
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                    }
+                    thread::sleep(FRAME_INTERVAL);
+                }
+            })
+            .map_err(|err| {
+                TetherError::Camera(format!("cannot start the live-view thread: {err}"))
+            })?;
+
+        self.worker = Some(Worker { stop, handle });
+        Ok(())
+    }
+
+    fn stop_live_view(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.stop.store(true, Ordering::Relaxed);
+            let _ = worker.handle.join();
+        }
     }
 }
 
@@ -46,40 +169,134 @@ impl CameraBackend for SdkBackend {
         "sony-camera-remote-sdk"
     }
 
-    fn connect(&mut self, _events: Sender<BackendEvent>) -> Result<()> {
-        if !SDK_CONFIGURED {
-            return Err(TetherError::SdkNotConfigured);
+    fn connect(&mut self, events: Sender<BackendEvent>) -> Result<()> {
+        if self.info.is_some() {
+            return Ok(());
+        }
+        self.events = Some(events);
+
+        let location =
+            loader::SdkLocation::discover().map_err(|err| TetherError::Setup(err.to_string()))?;
+        let shim = ffi::load(location.dir())?;
+        shim.init()?;
+
+        ffi::install_event_sink(forward_event);
+        if let Ok(mut slot) = EVENTS.lock() {
+            *slot = self.events.clone();
         }
 
-        // Runtime discovery, never static linkage: the same binary works whether
-        // the SDK ships with the app or the user installed it.
-        let location =
-            loader::SdkLocation::discover().map_err(|err| TetherError::Config(err.to_string()))?;
+        let cameras = shim.cameras(ENUM_TIMEOUT_SEC)?;
+        let Some(camera) = cameras.first() else {
+            shim.release();
+            return Err(TetherError::Setup(
+                "No camera found.\n\
+                 1. Is the USB cable connected, and is it a data cable?\n\
+                 2. On the camera: Setup > USB > USB Connection Mode > Remote Shooting.\n\
+                 3. On Windows, is Sony's camera driver installed? Without it the camera is \
+                 invisible to the SDK.\n\
+                 See docs/windows-setup.md."
+                    .to_owned(),
+            ));
+        };
 
-        // M1: dlopen `location.file(loader::SHIM_FILE)` and start the SDK session
-        // through the shim. Until the shim exists, stop with a clear error rather
-        // than pretending a camera is there.
-        let _ = location;
-        Err(Self::pending("SdkBackend::connect (milestone M1)"))
-    }
+        self.emit(BackendEvent::Log(format!(
+            "found {} ({}) on {}",
+            camera.model, camera.name, camera.connection
+        )));
 
-    fn disconnect(&mut self) -> Result<()> {
-        self.connected = false;
+        shim.connect(camera.index)?;
+        let info = shim.connected_camera()?;
+        self.emit(BackendEvent::Connected(info.clone()));
+
+        /*
+         * Live view is only ready a moment after connecting. Try a few times
+         * rather than failing the whole connection over a slow camera.
+         */
+        let mut last_error = None;
+        for attempt in 0..10 {
+            match self.start_live_view(shim, &info) {
+                Ok(()) => {
+                    last_error = None;
+                    break;
+                }
+                Err(err) => {
+                    last_error = Some(err);
+                    thread::sleep(Duration::from_millis(200 * (attempt + 1)));
+                }
+            }
+        }
+
+        self.info = Some(info);
+        if let Some(err) = last_error {
+            self.emit(BackendEvent::Log(format!(
+                "connected, but live view is not running yet: {err}"
+            )));
+        }
         Ok(())
     }
 
-    fn shutter(&mut self, _state: ButtonState) -> Result<()> {
-        if !self.connected {
-            return Err(TetherError::NotConnected);
+    fn disconnect(&mut self) -> Result<()> {
+        self.stop_live_view();
+
+        if let Some(shim) = ffi::loaded() {
+            let _ = shim.disconnect();
+            shim.release();
         }
-        Err(Self::pending("SdkBackend::shutter (milestone M2)"))
+
+        if let Ok(mut slot) = EVENTS.lock() {
+            *slot = None;
+        }
+        self.info = None;
+        self.emit(BackendEvent::Disconnected);
+        Ok(())
     }
 
-    fn download(&mut self, _image: &CapturedImage, _dest: &Path) -> Result<()> {
-        if !self.connected {
-            return Err(TetherError::NotConnected);
+    fn shutter(&mut self, state: ButtonState) -> Result<()> {
+        let shim = ffi::loaded().ok_or(TetherError::NotConnected)?;
+
+        match state {
+            // Half press locks focus and exposure, exactly like the button.
+            ButtonState::HalfPress => shim.focus_lock(true),
+            ButtonState::Released => shim.focus_lock(false),
+            ButtonState::FullPress => shim.shutter(),
         }
-        Err(Self::pending("SdkBackend::download (milestone M2)"))
+    }
+
+    fn download(&mut self, _image: &CapturedImage, _dest: &std::path::Path) -> Result<()> {
+        // M2. The plan is PullContentsFile with CrPropertyStillImageTransSize_Original;
+        // see docs/m1-binding.md.
+        Err(TetherError::Unimplemented(
+            "downloading a capture lands in M2",
+        ))
+    }
+}
+
+/// Turn a shim event into something the app understands.
+///
+/// Called from SDK-owned threads. It must not block and must not panic: the
+/// channel send is the only fallible thing here, and its error is dropped.
+fn forward_event(event: i32, code: i32, detail: String) {
+    let mapped = match event {
+        ffi::event::CONNECTED => BackendEvent::Log("camera reports connected".to_owned()),
+        ffi::event::DISCONNECTED => {
+            BackendEvent::Log(format!("camera reports disconnected (code 0x{code:08X})"))
+        }
+        ffi::event::PROPERTY_CHANGED => BackendEvent::Log("camera settings changed".to_owned()),
+        ffi::event::CONTENTS_TRANSFER => {
+            BackendEvent::Log(format!("new image on the card: {detail}"))
+        }
+        ffi::event::DOWNLOAD_COMPLETE => BackendEvent::Log(format!("download finished: {detail}")),
+        ffi::event::POST_VIEW => BackendEvent::Log(format!("camera post-view: {detail}")),
+        ffi::event::OPERATION_COMPLETE => {
+            BackendEvent::Log(format!("operation 0x{code:08X} finished"))
+        }
+        ffi::event::WARNING => BackendEvent::Log(format!("camera warning 0x{code:08X}")),
+        ffi::event::ERROR => BackendEvent::Error(format!("camera error 0x{code:08X}")),
+        other => BackendEvent::Log(format!("unknown shim event {other}")),
+    };
+
+    if let Some(sender) = EVENTS.lock().ok().and_then(|slot| slot.clone()) {
+        let _ = sender.send(mapped);
     }
 }
 
@@ -101,22 +318,38 @@ mod tests {
                     filename_hint: "x.ARW".into(),
                     size_bytes: 0
                 },
-                Path::new("x.ARW")
+                std::path::Path::new("x.ARW")
             ),
-            Err(TetherError::NotConnected)
+            Err(TetherError::Unimplemented(_))
         ));
     }
 
     #[test]
-    fn connect_without_the_sdk_explains_itself() {
-        if SDK_CONFIGURED {
+    fn connecting_without_an_sdk_says_where_it_looked() {
+        // Only meaningful on a machine with no SDK directory, which is every
+        // build machine and the Windows CI runner.
+        if sdk_status().is_ok() {
             return;
         }
-        let (tx, _rx) = std::sync::mpsc::channel();
+
+        let (sender, _receiver) = std::sync::mpsc::channel();
         let mut backend = SdkBackend::new();
-        assert!(matches!(
-            backend.connect(tx),
-            Err(TetherError::SdkNotConfigured)
-        ));
+        match backend.connect(sender) {
+            Err(TetherError::Setup(message)) => {
+                assert!(
+                    message.contains("Sony SDK") || message.contains("looked in"),
+                    "message should name the search paths, got: {message}"
+                );
+            }
+            other => panic!("expected a setup error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_shim_name_matches_the_platform() {
+        let name = shim_file_name();
+        if cfg!(windows) {
+            assert!(name.ends_with(".dll"));
+        }
     }
 }
