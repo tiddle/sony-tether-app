@@ -88,23 +88,39 @@ fn release(args: &[String]) -> Result<(), String> {
      * is what decides whether a package can tether. The app itself builds
      * without the SDK and always has.
      */
-    let shim = match options.shim.clone().or_else(default_shim_path) {
+    /*
+     * The shim is the only part of this project built against Sony's SDK. If it is
+     * missing but we know where the SDK is, build it here: one command should be
+     * enough to produce a package that can tether.
+     */
+    let mut shim = match options.shim.clone().or_else(default_shim_path) {
         Some(path) if path.is_file() => Some(path),
         Some(path) => {
             return Err(format!(
                 "{} does not exist.\n\n\
-                 Build it with `cargo xtask shim`, which needs the Sony SDK and cmake, or \
-                 pass --allow-stub to package a build that cannot tether.",
+                 Leave --shim off to build one from SONY_SDK_ROOT, or pass --allow-stub \
+                 to package a build that cannot tether.",
                 path.display()
             ));
         }
         None => None,
     };
 
+    if shim.is_none() {
+        if let Ok(root) = env::var("SONY_SDK_ROOT") {
+            if !root.trim().is_empty() {
+                println!("no shim yet: building one against the SDK in {root}");
+                build_shim(&root)?;
+                shim = default_shim_path();
+            }
+        }
+    }
+
     if shim.is_none() && !options.allow_stub {
         return Err(
-            "No SDK shim found, so this package could not tether a camera.\n\n\
-             Build one with `cargo xtask shim`, or pass --allow-stub to package a build \
+            "No SDK shim, so this package could not tether a camera.\n\n\
+             Set SONY_SDK_ROOT to the extracted Sony SDK and run this again: the shim is \
+             built for you as part of packaging. Or pass --allow-stub to package a build \
              that is named as unable to. See docs/sdk-layout.md."
                 .to_owned(),
         );
@@ -162,6 +178,10 @@ fn release(args: &[String]) -> Result<(), String> {
     let info = build_info(version, &target, shim.as_deref(), bundled);
     fs::write(staging.join("BUILD-INFO.txt"), info)
         .map_err(|err| format!("cannot write BUILD-INFO.txt: {err}"))?;
+
+    let readme = start_here_text(version, shim.is_some());
+    fs::write(staging.join("START-HERE.txt"), readme)
+        .map_err(|err| format!("cannot write START-HERE.txt: {err}"))?;
 
     let zip_path = Path::new(DIST).join(format!("{staging_name}.zip"));
     let files = collect_files(&staging)?;
@@ -338,6 +358,25 @@ fn shim(args: &[String]) -> Result<(), String> {
         index += 1;
     }
 
+    let artifact = build_shim(&root)?;
+    let name = shim_file_name();
+
+    println!("\nbuilt {}", artifact.display());
+    let core = sony_runtime_files().first().copied().unwrap_or("Cr_Core");
+    println!("\nnext: put it beside Sony's libraries in the runtime SDK directory:");
+    println!("  sdk/\n    manifest.json\n    {name}\n    {core}\n    CrAdapter/...");
+    println!(
+        "\nSee docs/sdk-layout.md. Test it with:\n  \
+             TETHER_TEST_SDK_DIR=<that directory> cargo test -p backend-sdk\n"
+    );
+    Ok(())
+}
+
+/// Build the shim against the SDK at `root` and return the artifact it produced.
+///
+/// Shared by `cargo xtask shim` and `cargo xtask release`, so that packaging a
+/// runnable build is one command rather than three.
+fn build_shim(root: &str) -> Result<PathBuf, String> {
     if root.trim().is_empty() {
         return Err("SONY_SDK_ROOT is not set.\n\n\
              Point it at a directory containing include/CRSDK (the public headers) and lib/ \
@@ -346,7 +385,7 @@ fn shim(args: &[String]) -> Result<(), String> {
              See crates/backend-sdk/native/README.md."
             .to_owned());
     }
-    if !Path::new(&root).join("include").join("CRSDK").is_dir() {
+    if !Path::new(root).join("include").join("CRSDK").is_dir() {
         return Err(format!(
             "{root} has no include/CRSDK directory, so the headers are not there.\n\
              See crates/backend-sdk/native/README.md for the layout."
@@ -373,29 +412,12 @@ fn shim(args: &[String]) -> Result<(), String> {
         "cmake build",
     )?;
 
-    let name = if cfg!(windows) {
-        "tether_sdk_shim.dll"
-    } else if cfg!(target_os = "macos") {
-        "libtether_sdk_shim.dylib"
-    } else {
-        "libtether_sdk_shim.so"
-    };
-
+    let name = shim_file_name();
     let candidates = [build_dir.join(name), build_dir.join("Release").join(name)];
-    let artifact = candidates
-        .iter()
+    candidates
+        .into_iter()
         .find(|path| path.is_file())
-        .ok_or_else(|| format!("cmake finished but produced no {name}"))?;
-
-    println!("\nbuilt {}", artifact.display());
-    let core = sony_runtime_files().first().copied().unwrap_or("Cr_Core");
-    println!("\nnext: put it beside Sony's libraries in the runtime SDK directory:");
-    println!("  sdk/\n    manifest.json\n    {name}\n    {core}\n    CrAdapter/...");
-    println!(
-        "\nSee docs/sdk-layout.md. Test it with:\n  \
-             TETHER_TEST_SDK_DIR=<that directory> cargo test -p backend-sdk\n"
-    );
-    Ok(())
+        .ok_or_else(|| format!("cmake finished but produced no {name}"))
 }
 
 fn run(command: &mut Command, what: &str) -> Result<(), String> {
@@ -497,6 +519,92 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The first file a person should open in the package.
+///
+/// Written for someone who was handed a zip, not for someone who built it: no
+/// build tools, no cargo, no licence PDF.
+fn start_here_text(version: &str, can_tether: bool) -> String {
+    let exe = format!("{APP_NAME}{}", env::consts::EXE_SUFFIX);
+    let mut text = String::new();
+    let _ = writeln!(text, "{APP_NAME} {version}");
+    let _ = writeln!(text);
+
+    if !can_tether {
+        let _ = writeln!(text, "{STUB_WARNING}.");
+        let _ = writeln!(text);
+        let _ = writeln!(
+            text,
+            "This copy was packaged without the camera support files."
+        );
+        let _ = writeln!(
+            text,
+            "It opens, explains what is missing, and cannot talk to a camera."
+        );
+        let _ = writeln!(
+            text,
+            "It is for looking at the interface and for testing packaging."
+        );
+        return text;
+    }
+
+    let _ = writeln!(text, "Three steps to tether your A7 IV.");
+    let _ = writeln!(text);
+    let _ = writeln!(text, "1. Install the camera driver, once.");
+    let _ = writeln!(
+        text,
+        "   The driver is not in this zip. docs/windows-setup.md says where"
+    );
+    let _ = writeln!(text, "   to get it and which one command installs it.");
+    let _ = writeln!(text);
+    let _ = writeln!(text, "2. Set two things on the camera:");
+    let _ = writeln!(
+        text,
+        "     Setup > USB > USB Connection Mode   ->  Remote Shooting"
+    );
+    let _ = writeln!(
+        text,
+        "     Network > Cnct./Remote Sht. > Remote Shoot Function"
+    );
+    let _ = writeln!(
+        text,
+        "                                         ->  Remote Shooting: On"
+    );
+    let _ = writeln!(text);
+    let _ = writeln!(
+        text,
+        "3. Plug the camera in, then run {exe} from this folder."
+    );
+    let _ = writeln!(text);
+    let _ = writeln!(
+        text,
+        "Keep the sdk folder beside the app. Move the exe on its own and it"
+    );
+    let _ = writeln!(text, "cannot find the camera support, and will say so.");
+    let _ = writeln!(text);
+    let _ = writeln!(text, "Working today");
+    let _ = writeln!(
+        text,
+        "  Live view, focusing, the shutter release, and Write properties file."
+    );
+    let _ = writeln!(text);
+    let _ = writeln!(text, "Not working yet");
+    let _ = writeln!(
+        text,
+        "  Saving photographs to the computer. That is the next milestone."
+    );
+    let _ = writeln!(text, "  Until then, use a card reader as usual.");
+    let _ = writeln!(text);
+    let _ = writeln!(
+        text,
+        "When something goes wrong, the log strip at the bottom of the window"
+    );
+    let _ = writeln!(
+        text,
+        "says what. BUILD-INFO.txt records exactly what is in this copy."
+    );
+    text
 }
 
 fn build_info(version: &str, target: &str, shim: Option<&Path>, bundled: usize) -> String {

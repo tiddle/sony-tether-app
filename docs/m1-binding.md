@@ -139,68 +139,58 @@ CI cannot run it: hosted runners have no SDK, by design.
 
 ## Running our app on Windows
 
-Once Sony's sample connects, our app is the next step. It needs two directories and
-two commands.
-
-**1. An SDK root for the shim's build.** CMake looks for headers and a library:
-
-```
-C:\sdk\
-  include\CRSDK\      copy SimpleCli\app\CRSDK here
-  lib\                 copy SimpleCli\external\crsdk\* here (Cr_Core.lib, the DLLs, CrAdapter\)
-```
-
-**2. Build the shim:**
+One command builds everything: the shim, the app, and a zip with the two side by
+side.
 
 ```powershell
 $env:SONY_SDK_ROOT = "C:\sdk"
-cargo xtask shim
+cargo xtask release --bundle-sdk "C:\CrSDK\SimpleCli\external\crsdk"
 ```
 
-That writes `target\shim\tether_sdk_shim.dll`.
+Unzip what lands in `dist\`, keep the folder together, run `tether-app.exe`. If
+`SONY_SDK_ROOT` is set and no shim exists yet, `release` builds one, so this is
+genuinely one command.
 
-**3. Build the runtime directory beside the app** — the layout `docs/sdk-layout.md`
-describes. The quickest version, for development:
+`C:\sdk` needs two directories, both of which you already have from building Sony's
+sample:
+
+```
+C:\sdk\
+  include\CRSDK\     copy SimpleCli\app\CRSDK here
+  lib\               copy SimpleCli\external\crsdk\* here
+```
+
+`--bundle-sdk` copies Sony's runtime libraries into the zip, so the app works without
+the user installing anything. **That is a licence question, not a technical one.** For
+your own machine it is fine. For publishing it needs the answer in PLAN.md section 13.
+Leave the flag off and the package instead asks the user for `TETHER_SDK_DIR`.
+
+Every package also carries `START-HERE.txt`, written for whoever was handed the zip:
+the driver, the two camera settings, and what does and does not work yet.
+
+### Iterating on the code
+
+`cargo run -p tether-app` skips packaging, but then the app looks for `sdk/` beside
+the debug binary rather than in the package:
 
 ```powershell
+cargo xtask shim
 mkdir target\debug\sdk
 copy target\shim\tether_sdk_shim.dll target\debug\sdk\
 xcopy /E /I C:\sdk\lib\* target\debug\sdk\
 ```
 
-The manifest must list what should be there. `cargo xtask release` writes one; for a
-development run, copy it from a package, or write it by hand:
-
-```json
-{
-  "schema_version": 1,
-  "files": [
-    "tether_sdk_shim.dll",
-    "Cr_Core.dll",
-    "monitor_protocol.dll",
-    "monitor_protocol_pf.dll",
-    "CrAdapter/Cr_PTP_USB.dll",
-    "CrAdapter/libssh2.dll",
-    "CrAdapter/libusb-1.0.dll"
-  ]
-}
-```
-
-**4. Run it, with the camera in Remote Shooting mode:**
-
-```powershell
-cargo run -p tether-app
-```
+`manifest.json` must be in there too; copy it out of any package `release` produced.
 
 ### What M1 passes look like
 
 - The status line names the camera instead of saying `disconnected`.
-- The log reports `found ILCE-7M4 (…) on USB`.
-- Live view fills in. Before M2 it shows the frame size, not the picture.
+- The log reports `found ILCE-7M4 (...) on USB`.
+- Live view fills in. Before M2 it reports the frame size rather than the picture.
 - **Focus (half press)** and **Shoot** are enabled. They used to be disabled on an
   untested body, which was backwards: testing is how a body stops being untested.
-- **Write properties file** writes `captures\camera-properties.json`. That file is
-  the M1 evidence: it is what turns the matrix rows from `unverified` to `verified`.
+- **Write properties file** writes `captures\camera-properties.json`. That file is the
+  M1 evidence: it is what turns the matrix rows from `unverified` to `verified`.
 
 ### What is still expected to fail
 

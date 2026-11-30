@@ -222,7 +222,7 @@ What a release needs, in order. Items marked **blocked** cannot be done yet.
 | | Item | State |
 |---|---|---|
 | 1 | Version bumped in `Cargo.toml` | Manual, one line |
-| 2 | Shim built against the SDK: `cargo xtask shim` | Needs the SDK and CMake on the build machine. Untested on Windows so far |
+| 2 | Shim built against the SDK | Automatic: `cargo xtask release` builds it when `SONY_SDK_ROOT` is set. Still untested on Windows |
 | 3 | Package built: `cargo xtask release` | Works. Refuses to package without a shim unless `--allow-stub` |
 | 4 | Sony's libraries: bundled or user-supplied | **Blocked** on the licence answer. Ask Sony in writing |
 | 5 | Code signing certificate | Not started. Without it Windows shows a SmartScreen warning on first run, which for a photographer-facing tool is close to a failure |

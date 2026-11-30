@@ -63,7 +63,7 @@ what is missing. See [docs/m1-binding.md](docs/m1-binding.md).
 cargo xtask release
 ```
 
-This builds in release mode and writes a zip to `dist/`, prints its SHA-256, and adds a `BUILD-INFO.txt` stating whether the build can tether.
+This builds in release mode and writes a zip to `dist/`, prints its SHA-256, and adds a `BUILD-INFO.txt` stating whether the build can tether, plus a `START-HERE.txt` with the three steps for whoever is handed the zip.
 
 | What you want | Command |
 |---|---|
