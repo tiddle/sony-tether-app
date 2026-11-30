@@ -168,7 +168,7 @@ CI **cannot** build or test the SDK path. Sony's licence keeps the SDK out of a 
 | **M2** | Real UI: live view texture, half press and release, download worker thread, numbered filenames, thumbnails. The Last capture tab already exists; it needs real files to display | Acceptance criteria 1–3 |
 | **M3** | Unplug and replug, camera sleep and wake, USB error recovery, settings persistence, log file | Acceptance criteria 4–5 |
 | **M4** | **Onboarding is the feature.** One installer that also installs the camera driver, no developer tools required, an in-app checklist that ticks off the camera settings as they are done, and a plain-language troubleshooting page (`docs/windows-setup.md`) | A photographer who has never opened a terminal goes from download to first tethered frame without help |
-| **M5** | Wireless, and any second body. Only after M4 ships | Not committed |
+| **M5** | Wireless, and any second body. The API work is understood and written up in [docs/m1-binding.md](docs/m1-binding.md): pass authentication through `Connect`, and connect by address with `CreateCameraObjectInfoEthernetConnection` | Not committed. Nothing here can be tested without the camera, and it is worth little before M2 lands |
 
 M0 is the only blocking step and the only one that needs an action outside this repository.
 
@@ -190,6 +190,9 @@ M0 is the only blocking step and the only one that needs an action outside this 
 - RAW preview in the Last capture tab. Sony ARW carries a JPEG preview inside the file; extracting it is a small job, but it waits until the download path works.
 - Hot folder and Lightroom or Capture One integration.
 - Wireless, even though this body supports it. Milestone M5, after USB is solid.
+  The camera-side steps and the API shape are already recorded in
+  [docs/m1-binding.md](docs/m1-binding.md), so starting it later means writing code,
+  not research.
 - Any body except the A7 IV.
 - Persistent settings beyond the download folder.
 - i18n, theming, plugin API.

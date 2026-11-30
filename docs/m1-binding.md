@@ -146,3 +146,67 @@ CI cannot run it: hosted runners have no SDK, by design.
   instead of after a 30 MB transfer.
 - Firmware version, which lives in a device property rather than in
   `tether_device_info`. The property dump is the place to find it.
+
+## Wireless
+
+Supported on this body: Sony's compatibility table for v2.02.00 lists the A7 IV as
+USB (all three capabilities) and Wireless (all three). Wired LAN is not available on
+this camera. The transport adapter for it, `Cr_PTP_IP`, is already in our manifest.
+
+Sony's own warning, worth repeating to any user: Wi-Fi has a narrower data band than
+wired, is more sensitive to interference, and is "intended for indoor use such as
+video content production and tethered shooting". It is not a replacement for a cable.
+
+### What the camera must be set to
+
+Two modes, and they behave differently:
+
+| | Wi-Fi Direct | Access Point |
+|---|---|---|
+| Camera setting | `Network > Cnct./Remote Sht. > Remote Shoot Function > Wi-Fi Direct Info` shows an SSID and password | `Network > Wi-Fi > Access Point Set.` joins your network |
+| Who is the access point | The camera | Your router |
+| Discovery | The computer joins the camera's SSID, then `EnumCameraObjects()` finds only that camera | Camera gets a DHCP address; read it at `Network > Wi-Fi > Display Wi-Fi Info` |
+| Reconnects by itself | No. The menu has to be operated again after each camera start | Yes |
+| Authentication | Pairing is disabled in this mode | SSH access authentication is on by default |
+
+### What the shim has to add
+
+Two things, both small:
+
+1. **Pass authentication through `Connect`.** Our current call passes only the first
+   five arguments, so `userId`, `userPassword`, `fingerprint` and
+   `pairingDisplayName` are null. Wi-Fi Access Point mode has SSH access
+   authentication on by default, so those are needed:
+   `Network > Network Option > Access Authen. Settings > Access Authen.` The
+   defaults work, but the app must send them.
+2. **Connect by address instead of by discovery.**
+
+   ```c
+   CreateCameraObjectInfoEthernetConnection(&info, model, ipAddress, macAddress, sshSupport)
+   ```
+
+   `ipAddress` is a packed `CrInt32u`, little-endian by octet — the sample builds it
+   as `ips[i] << (i * 8)`, so `192.168.1.10` is `0x0A01A8C0`. The MAC may be all
+   zeros. `sshSupport` is `CrSSHsupport_ON` or `_OFF`.
+
+   Note `CrCameraDeviceModelList` is required here, unlike the USB path, so the app
+   needs to know which body it is talking to before it has connected. That is a real
+   difference from USB and worth designing the UI around.
+
+### Troubleshooting Sony lists
+
+- Windows firewall blocking the app: allow incoming connections for it.
+- Camera airplane mode on: `Network > Network Option > Airplane Mode` → Off.
+- A VPN on the computer: turn it off.
+- Keep camera and computer within 5 m, Bluetooth off, and prefer the 5 GHz band.
+
+### The honest caveat
+
+None of this can be tested without the camera, and network paths have more ways to
+fail than USB: discovery, DHCP, firewall, authentication, pairing. We already learned
+what that costs — enumeration returning `CrError_Adaptor_Create` was invisible in the
+headers and obvious the first time we ran it. Expect the same for wireless.
+
+Also worth saying plainly: **wireless is worth little until M2 lands.** Without
+download, wireless gives live view and the shutter, which is not why anyone would
+untether a camera. M2 makes both transports useful at once.
