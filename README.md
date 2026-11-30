@@ -80,9 +80,15 @@ published by accident. `--allow-stub` overrides that, and the artifact is then
 named `...-stub` with the warning in its `BUILD-INFO.txt`.
 
 Whether you may put Sony's libraries in the zip is Sony's decision, not ours. If
-you are unsure, ship without `--bundle-sdk`; users then point `TETHER_SDK_DIR` at
-their own copy. See [docs/sdk-layout.md](docs/sdk-layout.md) and the release
-checklist in [PLAN.md](PLAN.md).
+you are unsure, ship without `--bundle-sdk`; users then point `sdk_dir` in
+`tether.toml` at their own copy. See [docs/sdk-layout.md](docs/sdk-layout.md) and
+the release checklist in [PLAN.md](PLAN.md).
+
+For that reason the CI release job **refuses to bundle on a public repository**: an
+artifact there is downloadable by anyone, which is redistribution. It checks
+`github.event.repository.private` before it will pass `--bundle-sdk`. On your own
+machine, bundling for yourself is a different thing, and `--bundle-sdk` is there for
+it.
 
 ## Publishing a release
 
