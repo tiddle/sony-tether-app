@@ -137,6 +137,50 @@ CI cannot run it: hosted runners have no SDK, by design.
 - The Rust callback is `extern "C"` and must not panic. It copies the C string,
   sends on a channel, and drops the result.
 
+## M0.5: proving the camera with Sony's own sample
+
+`connect.exe` is not in the SDK download. Sony ships C++ source in `SimpleCli.zip`
+and CMake builds **eighteen** executables from it, one per `app/*.cpp`:
+
+```
+afShooting  connect  connectMulti  ContentsTransferMode  controlFTPJob
+CreateCameraObjectInfo  CustomGridLine  downloadUploadSettingFile  Eframing
+FTPServerSetting  getLensInformation  getLiveViewAndOSD  getLiveViewAndOSDhttp
+getSetDeviceProperty  getSetDevicePropertyStr  monitoring  RemoteTransferMode
+reqOperation
+```
+
+Build it:
+
+```
+cd C:\CrSDK\SimpleCli
+cmake --preset Win                  # generator: Visual Studio 17 2022, x64
+cmake --build --preset auto         # config Release, all targets
+```
+
+The executable lands at `SimpleCli\build\Release\connect.exe`. One target only:
+
+```
+cmake --build build --config Release --target connect
+```
+
+Or open `build\SimpleCli.sln` in Visual Studio and build the `connect` project.
+
+Two details from `SimpleCli/CMakeLists.txt` worth knowing:
+
+- The `afShooting` target — first in the list — carries a PRE_BUILD step that copies
+  `external/crsdk/*` into the output directory, and every other target depends on
+  it. That is how `connect.exe` finds `Cr_Core.dll` and `CrAdapter/`. Build one
+  target and you get the copy for free.
+- On Windows Sony compiles these samples with `UNICODE` and `_UNICODE` defined,
+  which makes their `CrChar` a `wchar_t`. Our shim deliberately does **not**, so its
+  `CrChar` is `char`, and it has a `static_assert` to catch a build that defines it.
+  Both work because the header decides. Do not copy Sony's flags into our shim.
+
+Run `connect.exe` from a terminal (not by double-clicking, or you lose the output).
+It prints usage, connects, sets a save folder on the PC, then waits for input; type
+`q` to quit.
+
 ## What M2 adds
 
 - `PullContentsFile(handle, contentHandle, CrPropertyStillImageTransSize_Original, dir, name)`
