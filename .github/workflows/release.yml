@@ -1,38 +1,45 @@
 name: release
 
-# Two kinds of release build, and they are not interchangeable.
+# Builds a runnable Windows release, so that nobody needs a compiler on the
+# machine that takes photographs.
 #
-#   stub - hosted runner, no Sony SDK. Compiles and packages, and cannot tether a
-#          camera. If published, it becomes a GitHub pre-release whose title says
-#          so, so nobody downloads it expecting a working tether.
-#   sdk  - self-hosted runner that has the Sony Camera Remote SDK installed. This
-#          is the only build that can drive a camera, and the only one that should
-#          ever appear as a normal release.
+# The photography PC needs exactly one thing: the zip from the Releases page. No
+# Rust, no CMake, no Visual Studio, no Sony SDK, no cargo.
 #
-# A hosted runner must never receive Sony's libraries, bundled or otherwise: the
-# licence keeps them out of public infrastructure. See PLAN.md section 7.
+# Two jobs:
 #
-# Publishing needs `contents: write`. Without it the artifact uploads fine and the
-# release step fails with a permissions error.
+#   stub - packages the app alone. Cannot tether. For testing packaging only.
+#   sdk  - downloads Sony's Camera Remote SDK from Sony, builds the shim against
+#          it, and packages the app with Sony's runtime libraries bundled. This is
+#          the real release.
 #
-# Add a `push: tags: ['v*']` trigger once the self-hosted runner exists. Until
-# then, releases are started by hand so nothing queues forever waiting for a
-# machine that is not there.
+# Why it is legitimate to publish the sdk job's output: Sony's licence grants the
+# right to "incorporate a binary form of the library file in the SOFTWARE into the
+# APPLICATION SOFTWARE in an inseparable way and distribute the APPLICATION
+# SOFTWARE to any third parties". See docs/licence.md for the conditions, the two
+# important ones being that end users are told about the warranty and the
+# prohibited uses -- which is why the app shows those notices before it can be
+# used -- and that Sony's headers, samples and documentation are never
+# redistributed. Nothing but the runtime files listed in the packager's manifest
+# goes into the zip.
+#
+# Sony's SDK is fetched at build time and never stored in this repository or in
+# GitHub's cache.
 
 on:
   workflow_dispatch:
     inputs:
       build:
-        description: "stub = cannot tether. sdk = needs a self-hosted runner with the SDK."
+        description: "sdk = real release with Sony's libraries bundled. stub = app only, cannot tether."
         type: choice
-        options: [stub, sdk]
-        default: stub
+        options: [sdk, stub]
+        default: sdk
       tag:
-        description: "Tag to publish, for example v0.1.0-prealpha.1. Leave empty to upload a workflow artifact only."
+        description: "Tag to publish, for example v0.2.0. Leave empty to only upload a workflow artifact."
         type: string
         default: ""
       publish:
-        description: "Create a GitHub Release for that tag. Stub builds are always pre-releases."
+        description: "Create a GitHub Release for that tag."
         type: boolean
         default: false
 
@@ -46,9 +53,95 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+  # Sony's Camera Remote SDK, Windows x64. This is what the support page
+  #   https://support.d-imaging.sony.co.jp/disoft_DL/SDK_DL/win_x64?fm=en
+  # redirects to. Sony rotates the hash when they publish a new build, so if this
+  # starts returning 404, take the current URL from that page.
+  CRSDK_URL: "https://di.update.sony.net/NEX/Uhfc28896b/CrSDK_v2.02.00_20260610a_Win64.zip"
+  CRSDK_VERSION: "2.02.00"
+
 jobs:
+  sdk:
+    name: release (with Sony's SDK bundled)
+    if: inputs.build == 'sdk'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
+
+      - name: Test
+        run: cargo test -p camera-core -p backend-sdk
+
+      # Assembling an SDK root rather than expecting one: CMake wants
+      # <root>/include/CRSDK and <root>/lib, and Sony ships the headers inside
+      # their sample package.
+      - name: Fetch Sony's Camera Remote SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri $env:CRSDK_URL -OutFile crsdk.zip
+          $size = (Get-Item crsdk.zip).Length
+          Write-Host "downloaded $([math]::Round($size / 1MB, 1)) MiB"
+          if ($size -lt 100MB) { throw "the download is too small to be the SDK" }
+
+          Expand-Archive crsdk.zip -DestinationPath crsdk-outer
+          Expand-Archive crsdk-outer\SimpleCli.zip -DestinationPath simplecli
+
+          New-Item -ItemType Directory -Force sdk-root\include, sdk-root\lib | Out-Null
+          Copy-Item simplecli\app\CRSDK sdk-root\include\CRSDK -Recurse
+          Copy-Item simplecli\external\crsdk\* sdk-root\lib -Recurse
+
+          "SONY_SDK_ROOT=$($PWD.Path)\sdk-root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          Write-Host "SDK root prepared:"
+          Get-ChildItem sdk-root\lib | Select-Object Name, Length | Format-Table
+
+      # One command builds the shim, builds the app, assembles sdk/, and zips it.
+      - name: Package
+        run: cargo xtask release --bundle-sdk "$env:SONY_SDK_ROOT\lib"
+
+      - name: Show what was produced
+        shell: pwsh
+        run: |
+          Get-ChildItem dist | Format-Table Name, Length
+          $zip = (Get-ChildItem dist\*.zip).FullName
+          Write-Host "`nContents of $zip :"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+          $archive.Entries | Select-Object FullName, Length | Format-Table
+          $archive.Dispose()
+
+          $exe = (Get-ChildItem dist\*.zip | Select-Object -First 1).Name
+          Write-Host "the photography PC needs only this file: $exe"
+          Write-Host "it does not need Rust, CMake, Visual Studio or the SDK."
+
+      - name: Upload the zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: tether-app-windows-with-sdk
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Publish
+        if: inputs.publish && inputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          sha256sum dist/*.zip > checksums.txt
+          gh release create "$TAG" dist/*.zip checksums.txt \
+            --title "$TAG" \
+            --generate-notes
+
   stub:
-    name: package (stub, no SDK)
+    name: package (app only, cannot tether)
     if: inputs.build == 'stub'
     runs-on: windows-latest
     steps:
@@ -60,7 +153,6 @@ jobs:
         with:
           key: windows-release
 
-      # Skip this and a broken build reaches the release page.
       - name: Test
         run: cargo test -p camera-core -p backend-sdk
 
@@ -83,10 +175,9 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "**This build cannot tether a camera.** It was compiled without the Sony Camera Remote SDK."
+            echo "**This build cannot tether a camera.** It was packaged without Sony's runtime libraries."
             echo
-            echo "It opens the interface, shows the Live view and Last capture tabs, and says what is missing."
-            echo "Useful for a look at where this is going. Not useful for a shoot."
+            echo "It opens the interface and says what is missing. Useful for a look, not for a shoot."
             echo
             echo "### Checksums"
             echo '```'
@@ -98,53 +189,3 @@ jobs:
             --title "$TAG - pre-alpha, interface only" \
             --notes-file notes.md \
             --prerelease
-
-  sdk:
-    name: package (with SDK, self-hosted)
-    if: inputs.build == 'sdk'
-    runs-on: [self-hosted, windows, x64, sony-sdk]
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Check the SDK is present on this runner
-        shell: pwsh
-        run: |
-          if (-not $env:SONY_SDK_ROOT) { throw "SONY_SDK_ROOT is not set on this runner" }
-          if (-not (Test-Path $env:SONY_SDK_ROOT)) {
-            throw "SONY_SDK_ROOT points at a missing directory: $env:SONY_SDK_ROOT"
-          }
-
-      - name: Test
-        run: cargo test -p camera-core -p backend-sdk
-
-      # Bundling Sony's runtime libraries is permitted: the licence grants the right
-      # to "incorporate a binary form of the library file ... into the APPLICATION
-      # SOFTWARE in an inseparable way and distribute the APPLICATION SOFTWARE".
-      # See docs/licence.md for the conditions, which include the first-run notices
-      # this app shows before it can be used.
-      #
-      # Never bundle the headers, samples or documentation. Those are the SDK, and
-      # republishing them is what the agreement forbids.
-      - name: Package
-        shell: pwsh
-        run: cargo xtask release --bundle-sdk $env:SONY_SDK_ROOT
-
-      - name: Upload
-        uses: actions/upload-artifact@v7
-        with:
-          name: tether-app-with-sdk
-          path: dist/*.zip
-          if-no-files-found: error
-
-      - name: Publish
-        if: inputs.publish && inputs.tag != ''
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          (cd dist && sha256sum *.zip) > checksums.txt
-          gh release create "$TAG" dist/*.zip checksums.txt \
-            --title "$TAG" \
-            --generate-notes
