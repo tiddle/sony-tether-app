@@ -137,6 +137,76 @@ CI cannot run it: hosted runners have no SDK, by design.
 - The Rust callback is `extern "C"` and must not panic. It copies the C string,
   sends on a channel, and drops the result.
 
+## Running our app on Windows
+
+Once Sony's sample connects, our app is the next step. It needs two directories and
+two commands.
+
+**1. An SDK root for the shim's build.** CMake looks for headers and a library:
+
+```
+C:\sdk\
+  include\CRSDK\      copy SimpleCli\app\CRSDK here
+  lib\                 copy SimpleCli\external\crsdk\* here (Cr_Core.lib, the DLLs, CrAdapter\)
+```
+
+**2. Build the shim:**
+
+```powershell
+$env:SONY_SDK_ROOT = "C:\sdk"
+cargo xtask shim
+```
+
+That writes `target\shim\tether_sdk_shim.dll`.
+
+**3. Build the runtime directory beside the app** — the layout `docs/sdk-layout.md`
+describes. The quickest version, for development:
+
+```powershell
+mkdir target\debug\sdk
+copy target\shim\tether_sdk_shim.dll target\debug\sdk\
+xcopy /E /I C:\sdk\lib\* target\debug\sdk\
+```
+
+The manifest must list what should be there. `cargo xtask release` writes one; for a
+development run, copy it from a package, or write it by hand:
+
+```json
+{
+  "schema_version": 1,
+  "files": [
+    "tether_sdk_shim.dll",
+    "Cr_Core.dll",
+    "monitor_protocol.dll",
+    "monitor_protocol_pf.dll",
+    "CrAdapter/Cr_PTP_USB.dll",
+    "CrAdapter/libssh2.dll",
+    "CrAdapter/libusb-1.0.dll"
+  ]
+}
+```
+
+**4. Run it, with the camera in Remote Shooting mode:**
+
+```powershell
+cargo run -p tether-app
+```
+
+### What M1 passes look like
+
+- The status line names the camera instead of saying `disconnected`.
+- The log reports `found ILCE-7M4 (…) on USB`.
+- Live view fills in. Before M2 it shows the frame size, not the picture.
+- **Focus (half press)** and **Shoot** are enabled. They used to be disabled on an
+  untested body, which was backwards: testing is how a body stops being untested.
+- **Write properties file** writes `captures\camera-properties.json`. That file is
+  the M1 evidence: it is what turns the matrix rows from `unverified` to `verified`.
+
+### What is still expected to fail
+
+- **Save last capture** and download: M2, not written yet.
+- Anything to do with wireless: M5.
+
 ## M0.5: proving the camera with Sony's own sample
 
 `connect.exe` is not in the SDK download. Sony ships C++ source in `SimpleCli.zip`

@@ -27,4 +27,10 @@ pub trait CameraBackend: Send {
     /// Copy one capture from the camera to `dest`, emitting progress events.
     /// `dest` is a full file path chosen by the caller.
     fn download(&mut self, image: &CapturedImage, dest: &Path) -> Result<()>;
+
+    /// Every device property the camera reports, as JSON.
+    ///
+    /// Diagnostics, not a feature: this is how a new body gets its capability
+    /// row filled in, and how a support report carries something to work from.
+    fn properties_json(&self) -> Result<String>;
 }

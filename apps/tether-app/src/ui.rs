@@ -486,8 +486,55 @@ impl TetherApp {
             }
 
             ui.separator();
+            if ui
+                .add_enabled(
+                    self.is_connected(),
+                    egui::Button::new("Write properties file"),
+                )
+                .on_hover_text(
+                    "Writes every setting the camera reports to camera-properties.json \
+                     in the download folder. This is the M1 evidence.",
+                )
+                .clicked()
+            {
+                self.write_properties_file();
+            }
+
+            ui.separator();
             ui.label(egui::RichText::new(self.capture_gate_text()).weak());
         });
+    }
+
+    /// Write what the camera reports to a file, for filling in its capability row.
+    ///
+    /// A file rather than the log: a connected A7 IV reports a few hundred
+    /// properties, which is not something to read in a status bar.
+    fn write_properties_file(&mut self) {
+        let json = match self.backend.properties_json() {
+            Ok(json) => json,
+            Err(err) => {
+                self.push_log(format!("cannot read camera properties: {err}"));
+                return;
+            }
+        };
+
+        if let Err(err) = self.session.ensure_root() {
+            self.push_log(format!(
+                "cannot create {}: {err}",
+                self.session.root().display()
+            ));
+            return;
+        }
+
+        let path = self.session.root().join("camera-properties.json");
+        match std::fs::write(&path, &json) {
+            Ok(()) => self.push_log(format!(
+                "wrote {} ({} bytes) - send this file to fill in the capability matrix",
+                path.display(),
+                json.len()
+            )),
+            Err(err) => self.push_log(format!("cannot write {}: {err}", path.display())),
+        }
     }
 
     /// Says out loud why the shutter is greyed out. Silent disabled buttons are a
@@ -498,7 +545,10 @@ impl TetherApp {
             Some(info) => {
                 let support = self.capabilities.support(info.id.as_str(), "capture");
                 match support {
-                    FeatureSupport::Verified => "ready".to_owned(),
+                    FeatureSupport::Verified => "capture verified on this body".to_owned(),
+                    FeatureSupport::Unverified => {
+                        "capture not tried on this body yet - if it works, say so".to_owned()
+                    }
                     other => format!("shutter disabled: capture is {}", other.as_str()),
                 }
             }

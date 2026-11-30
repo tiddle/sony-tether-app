@@ -10,7 +10,8 @@ use crate::error::{Result, TetherError};
 pub enum FeatureSupport {
     /// Tested on this body, on the firmware recorded in the same row.
     Verified,
-    /// Believed to work, not yet tested here. The UI must not rely on it.
+    /// Believed to work, not yet tested on this body. The UI may offer it, but
+    /// must say that it is untested here.
     Unverified,
     /// The body or the SDK does not offer this.
     Unsupported,
@@ -19,9 +20,21 @@ pub enum FeatureSupport {
 }
 
 impl FeatureSupport {
-    /// Only verified features may enable a control in the UI.
+    /// May a control be enabled?
+    ///
+    /// `Unverified` may. It means *we* have not tested this on this body yet,
+    /// not that the camera cannot do it. Blocking it would leave the app unable
+    /// to perform the very testing that turns a row into `verified`.
+    ///
+    /// `Unsupported` and `OutOfScope` genuinely block: one says the hardware or
+    /// the SDK will not do it, the other says we are deliberately not doing it yet.
     pub fn allows_ui(self) -> bool {
-        matches!(self, Self::Verified)
+        !matches!(self, Self::Unsupported | Self::OutOfScope)
+    }
+
+    /// True when the UI should tell the user this is untested on this body.
+    pub fn is_unverified(self) -> bool {
+        matches!(self, Self::Unverified)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -146,5 +159,18 @@ mod tests {
             caps.support("ILCE-7M4", "teleport"),
             FeatureSupport::Unverified
         );
+    }
+
+    #[test]
+    fn untested_features_stay_usable_and_unsupported_ones_do_not() {
+        // The whole point of the matrix is to turn unverified rows into verified
+        // ones, which cannot happen if the UI refuses to let anyone try.
+        assert!(FeatureSupport::Verified.allows_ui());
+        assert!(FeatureSupport::Unverified.allows_ui());
+        assert!(!FeatureSupport::Unsupported.allows_ui());
+        assert!(!FeatureSupport::OutOfScope.allows_ui());
+
+        assert!(FeatureSupport::Unverified.is_unverified());
+        assert!(!FeatureSupport::Verified.is_unverified());
     }
 }

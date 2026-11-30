@@ -269,6 +269,11 @@ impl CameraBackend for SdkBackend {
             "downloading a capture lands in M2",
         ))
     }
+
+    fn properties_json(&self) -> Result<String> {
+        let shim = ffi::loaded().ok_or(TetherError::NotConnected)?;
+        shim.properties_json()
+    }
 }
 
 /// Turn a shim event into something the app understands.

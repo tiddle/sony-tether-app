@@ -106,7 +106,11 @@ Rules that keep the layering honest:
 
 Rules:
 
-- Only `verified` may enable a control in the UI. Unknown bodies and unknown features default to `unverified`, never to supported.
+- `unsupported` and `out_of_scope` disable a control. `unverified` does **not**: it
+  means we have not tried it on this body, not that the camera cannot do it. Blocking
+  it would leave the app unable to run the testing that turns a row into `verified`.
+  The UI shows the state instead of hiding the control.
+- Unknown bodies and unknown features default to `unverified`, never to supported.
 - A row changes to `verified` only after the acceptance tests pass on that firmware, and the firmware version goes in the row.
 - The app logs the connected model and firmware at connect time. That log line is the input to every future matrix row.
 
@@ -163,7 +167,7 @@ CI **cannot** build or test the SDK path. Sony's licence keeps the SDK out of a 
 | | Work | Exit test |
 |---|---|---|
 | **M0** | Finish Sony developer registration. On approval, confirm the download has Windows x64 libraries, and compare firmware 6.02 against the SDK's tested-firmware list | Sony's own sample builds and runs |
-| **M0.5** | On the Windows PC: install the Sony driver, set the camera to PC Remote, build Sony's `SimpleCli` unmodified, and watch it talk to the camera | Sony's own sample drives the camera. This proves driver, settings and SDK before any of our code is involved |
+| **M0.5** | ~~On the Windows PC: install the Sony driver, set the camera to PC Remote, build Sony's `SimpleCli`, watch it talk to the camera~~ | **Done.** Sony's `connect.exe` drives the A7 IV: driver, camera settings, cable and SDK all confirmed on the real machine |
 | **M1** | **Shim written and validated against the real library.** Connect, device info, property dump, live view, half press and release are all wired. Remaining: run it against the camera, and fill in the matrix row | The property dump matches the camera's menus, live view appears, and one RAW lands on disk |
 | **M2** | Real UI: live view texture, half press and release, download worker thread, numbered filenames, thumbnails. The Last capture tab already exists; it needs real files to display | Acceptance criteria 1–3 |
 | **M3** | Unplug and replug, camera sleep and wake, USB error recovery, settings persistence, log file | Acceptance criteria 4–5 |
