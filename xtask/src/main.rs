@@ -388,8 +388,9 @@ fn shim(args: &[String]) -> Result<(), String> {
         .ok_or_else(|| format!("cmake finished but produced no {name}"))?;
 
     println!("\nbuilt {}", artifact.display());
+    let core = sony_runtime_files().first().copied().unwrap_or("Cr_Core");
     println!("\nnext: put it beside Sony's libraries in the runtime SDK directory:");
-    println!("  sdk/\n    manifest.json\n    {name}\n    Cr_Core.dll ...\n    CrAdapter/...");
+    println!("  sdk/\n    manifest.json\n    {name}\n    {core}\n    CrAdapter/...");
     println!(
         "\nSee docs/sdk-layout.md. Test it with:\n  \
              TETHER_TEST_SDK_DIR=<that directory> cargo test -p backend-sdk\n"

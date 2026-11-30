@@ -26,8 +26,8 @@ The app loads `tether_sdk_shim` with `libloading` rather than linking it, so:
 
 ## Building it
 
-You need Sony's SDK and CMake. Point `SONY_SDK_ROOT` at a directory laid out like
-this:
+You need Sony's SDK and CMake 3.20 or later (tested with 4.5). Point
+`SONY_SDK_ROOT` at a directory laid out like this:
 
 ```
 $SONY_SDK_ROOT/

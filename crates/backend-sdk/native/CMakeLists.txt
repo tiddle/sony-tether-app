@@ -33,21 +33,30 @@ add_library(tether_sdk_shim SHARED tether_shim.cpp)
 # Warnings from Sony's own headers are not our business, so they are system
 # includes. Warnings from tether_shim.cpp are, so that file is not.
 target_include_directories(tether_sdk_shim SYSTEM PRIVATE "${SONY_SDK_ROOT}/include/CRSDK")
-target_link_directories(tether_sdk_shim PRIVATE "${SONY_SDK_ROOT}/lib")
 
 if(WIN32)
+    # -L for the import library. Windows has no rpath, so nothing leaks.
+    target_link_directories(tether_sdk_shim PRIVATE "${SONY_SDK_ROOT}/lib")
     target_link_libraries(tether_sdk_shim PRIVATE Cr_Core)
     # Sony's README requires the DLL runtime (/MD). Anything else and the C
     # runtime is shared twice, which is how you get silent crashes.
     set_property(TARGET tether_sdk_shim PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 else()
+    # Link the library by full path rather than through -L. A -L directory ends up
+    # in the RUNPATH, which would bake this machine's SDK location into a shipped
+    # artifact and could silently load a library from the wrong place.
     find_library(CR_CORE_LIBRARY NAMES Cr_Core PATHS "${SONY_SDK_ROOT}/lib" REQUIRED)
     target_link_libraries(tether_sdk_shim PRIVATE "${CR_CORE_LIBRARY}")
+
     # Cr_Core and its CrAdapter siblings are found next to the shim, wherever the
-    # user put them, rather than baked in as an absolute path.
+    # user put them. SKIP_BUILD_RPATH stops CMake adding its own rpath entries,
+    # which would otherwise include this machine's SDK directory.
     set_target_properties(tether_sdk_shim PROPERTIES
-        BUILD_RPATH "$ORIGIN;$ORIGIN/CrAdapter"
+        SKIP_BUILD_RPATH TRUE
         INSTALL_RPATH "$ORIGIN;$ORIGIN/CrAdapter")
+    target_link_options(tether_sdk_shim PRIVATE
+        "-Wl,-rpath,$ORIGIN"
+        "-Wl,-rpath,$ORIGIN/CrAdapter")
 endif()
 
 # On Windows this produces tether_sdk_shim.dll, and on Linux
