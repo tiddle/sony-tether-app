@@ -67,13 +67,22 @@ This builds in release mode and writes a zip to `dist/`, prints its SHA-256, and
 
 | What you want | Command |
 |---|---|
-| A build that can drive a camera | `cargo xtask release` with `SONY_SDK_ROOT` set |
-| The same, with Sony's libraries inside the zip | add `--bundle-sdk $env:SONY_SDK_ROOT` |
+| A build that can drive a camera | `cargo xtask shim` first, then `cargo xtask release` |
+| The same, with Sony's libraries inside the zip | add `--bundle-sdk <sdk dir>` |
 | A packaging test with no SDK | `cargo xtask release --allow-stub` |
 
-Without `SONY_SDK_ROOT` the tool refuses to package, so a build that cannot tether cannot be published by accident. `--allow-stub` overrides that, and the artifact is then named `...-stub` with the warning in its `BUILD-INFO.txt`.
+What decides whether a package can tether is **the shim**, not the SDK at build
+time: the app builds without the SDK because the shim is loaded at runtime. Build
+the shim with `cargo xtask shim`, and `release` finds it in `target/shim`.
 
-Whether you may put Sony's libraries in the zip is Sony's decision. If you are unsure, ship without `--bundle-sdk`; users then point `TETHER_SDK_DIR` at their own SDK. See [docs/sdk-layout.md](docs/sdk-layout.md).
+Without a shim the tool refuses to package, so a build that cannot tether cannot be
+published by accident. `--allow-stub` overrides that, and the artifact is then
+named `...-stub` with the warning in its `BUILD-INFO.txt`.
+
+Whether you may put Sony's libraries in the zip is Sony's decision, not ours. If
+you are unsure, ship without `--bundle-sdk`; users then point `TETHER_SDK_DIR` at
+their own copy. See [docs/sdk-layout.md](docs/sdk-layout.md) and the release
+checklist in [PLAN.md](PLAN.md).
 
 ## Publishing a release
 

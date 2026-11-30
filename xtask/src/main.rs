@@ -51,16 +51,17 @@ Options for `shim`
   --sdk-root <dir>     Where the SDK is, if SONY_SDK_ROOT is not set
 
 Options for `release`
-  --bundle-sdk <dir>   Copy the runtime SDK directory into the package as sdk/.
-                       The directory must contain a manifest.json; see
+  --shim <path>        The SDK shim to put in the package. Defaults to the one
+                       `cargo xtask shim` wrote into target/shim.
+  --bundle-sdk <dir>   Also copy Sony's runtime libraries from <dir> into sdk/.
+                       Only do this if the licence allows redistribution; see
                        docs/sdk-layout.md.
-  --allow-stub         Allow packaging a build made without the SDK. The artifact
-                       name then ends in -stub and its BUILD-INFO.txt says so.
+  --allow-stub         Allow packaging without a shim. The artifact name then
+                       ends in -stub and its BUILD-INFO.txt says so.
   --no-build           Package the binary already in target/release.
 
-Environment
-  SONY_SDK_ROOT        Where the Sony Camera Remote SDK lives at build time.
-                       Without it the backend compiles as a stub.
+The app itself builds without the SDK. Only the shim is built against it, which is
+why `release` looks for a shim rather than for SONY_SDK_ROOT.
 
 Exit codes
   0  packaged
@@ -73,22 +74,38 @@ struct ReleaseOptions {
     allow_stub: bool,
     no_build: bool,
     bundle_sdk: Option<PathBuf>,
+    shim: Option<PathBuf>,
 }
 
 fn release(args: &[String]) -> Result<(), String> {
     let options = parse_release_options(args)?;
 
     let version = env!("CARGO_PKG_VERSION");
-    let sdk_at_build_time = env::var("SONY_SDK_ROOT")
-        .map(|value| !value.trim().is_empty())
-        .unwrap_or(false);
+    let target = format!("{}-{}", env::consts::OS, env::consts::ARCH);
 
-    if !sdk_at_build_time && !options.allow_stub {
+    /*
+     * The shim is the only part of this project built against Sony's SDK, so it
+     * is what decides whether a package can tether. The app itself builds
+     * without the SDK and always has.
+     */
+    let shim = match options.shim.clone().or_else(default_shim_path) {
+        Some(path) if path.is_file() => Some(path),
+        Some(path) => {
+            return Err(format!(
+                "{} does not exist.\n\n\
+                 Build it with `cargo xtask shim`, which needs the Sony SDK and cmake, or \
+                 pass --allow-stub to package a build that cannot tether.",
+                path.display()
+            ));
+        }
+        None => None,
+    };
+
+    if shim.is_none() && !options.allow_stub {
         return Err(
-            "SONY_SDK_ROOT is not set, so this build could not tether a camera.\n\n\
-             Set SONY_SDK_ROOT to the extracted Sony Camera Remote SDK to build a working \
-             release, or pass --allow-stub to package a build that is named as unable to.\n\
-             See docs/sdk-layout.md for the three distribution modes."
+            "No SDK shim found, so this package could not tether a camera.\n\n\
+             Build one with `cargo xtask shim`, or pass --allow-stub to package a build \
+             that is named as unable to. See docs/sdk-layout.md."
                 .to_owned(),
         );
     }
@@ -98,29 +115,51 @@ fn release(args: &[String]) -> Result<(), String> {
     }
 
     let binary = release_binary()?;
-    let target = format!("{}-{}", env::consts::OS, env::consts::ARCH);
-    let suffix = if sdk_at_build_time { "" } else { "-stub" };
+    let suffix = if shim.is_some() { "" } else { "-stub" };
     let staging_name = format!("{APP_NAME}-{version}-{target}{suffix}");
-
     let staging = Path::new(DIST).join(&staging_name);
     reset_dir(&staging)?;
 
     fs::copy(&binary, staging.join(binary.file_name().unwrap()))
         .map_err(|err| format!("cannot copy {}: {err}", binary.display()))?;
 
-    for doc in ["LICENSE", "README.md", "docs/sdk-layout.md"] {
+    for doc in [
+        "LICENSE",
+        "README.md",
+        "docs/sdk-layout.md",
+        "docs/windows-setup.md",
+    ] {
         copy_into(&staging, Path::new(doc))?;
     }
-    if let Some(dir) = &options.bundle_sdk {
-        bundle_sdk(dir, &staging)?;
+
+    /*
+     * The runtime layout is one sdk/ directory holding the shim, the manifest
+     * that lists what must be present, and Sony's libraries when we are allowed
+     * to ship them.
+     */
+    let mut bundled = 0usize;
+    if let Some(shim) = &shim {
+        let sdk_dir = staging.join("sdk");
+        fs::create_dir_all(&sdk_dir)
+            .map_err(|err| format!("cannot create {}: {err}", sdk_dir.display()))?;
+
+        let shim_name = shim
+            .file_name()
+            .ok_or("the shim path has no file name")?
+            .to_string_lossy()
+            .to_string();
+        fs::copy(shim, sdk_dir.join(&shim_name))
+            .map_err(|err| format!("cannot copy {}: {err}", shim.display()))?;
+
+        if let Some(from) = &options.bundle_sdk {
+            bundled = bundle_runtime(from, &sdk_dir)?;
+            report_missing_runtime_files(&sdk_dir);
+        }
+
+        write_manifest(&sdk_dir, &shim_name)?;
     }
 
-    let info = build_info(
-        version,
-        &target,
-        sdk_at_build_time,
-        options.bundle_sdk.is_some(),
-    );
+    let info = build_info(version, &target, shim.as_deref(), bundled);
     fs::write(staging.join("BUILD-INFO.txt"), info)
         .map_err(|err| format!("cannot write BUILD-INFO.txt: {err}"))?;
 
@@ -137,21 +176,117 @@ fn release(args: &[String]) -> Result<(), String> {
     println!("  sha256  {digest}");
     println!(
         "  tether  {}",
-        if sdk_at_build_time {
-            "yes, if the runtime SDK is present"
-        } else {
-            "NO - stub build"
+        match (shim.is_some(), bundled > 0) {
+            (true, true) => "yes, Sony's libraries are included",
+            (true, false) => "yes, once the user supplies Sony's libraries",
+            (false, _) => "NO - stub build",
         }
     );
     println!("  note    see BUILD-INFO.txt inside the zip\n");
 
-    if !sdk_at_build_time {
+    if shim.is_none() {
         println!("! {STUB_WARNING}.");
         println!("! The artifact name ends in -stub and its BUILD-INFO.txt says the same.");
         println!("! Do not describe it as a working release.\n");
+    } else if bundled == 0 {
+        println!("Note: Sony's libraries are not in this package, so it can only tether once the");
+        println!("user points TETHER_SDK_DIR at their own copy. Add --bundle-sdk if the licence");
+        println!("allows shipping them.\n");
     }
 
     Ok(())
+}
+
+/// Where `cargo xtask shim` leaves its output.
+fn default_shim_path() -> Option<PathBuf> {
+    let name = shim_file_name();
+    let base = Path::new("target").join("shim");
+    [base.join(name), base.join("Release").join(name)]
+        .into_iter()
+        .find(|path| path.is_file())
+}
+
+/// The name the Rust loader looks for, per platform.
+fn shim_file_name() -> &'static str {
+    if cfg!(windows) {
+        "tether_sdk_shim.dll"
+    } else if cfg!(target_os = "macos") {
+        "libtether_sdk_shim.dylib"
+    } else {
+        "libtether_sdk_shim.so"
+    }
+}
+
+/// Sony's runtime libraries, as they appear in the SDK package.
+///
+/// Recorded in the manifest so that a missing one is named when the app starts,
+/// instead of turning into "the shim failed to load" from the dynamic loader.
+fn sony_runtime_files() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &[
+            "Cr_Core.dll",
+            "monitor_protocol.dll",
+            "monitor_protocol_pf.dll",
+            "CrAdapter/Cr_PTP_USB.dll",
+            "CrAdapter/libssh2.dll",
+            "CrAdapter/libusb-1.0.dll",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "libCr_Core.dylib",
+            "libmonitor_protocol.dylib",
+            "libmonitor_protocol_pf.dylib",
+            "CrAdapter/libCr_PTP_USB.dylib",
+            "CrAdapter/libssh2.dylib",
+            "CrAdapter/libusb-1.0.0.dylib",
+        ]
+    } else {
+        &[
+            "libCr_Core.so",
+            "libmonitor_protocol.so",
+            "libmonitor_protocol_pf.so",
+            "CrAdapter/libCr_PTP_USB.so",
+            "CrAdapter/libssh2.so",
+            "CrAdapter/libusb-1.0.so",
+        ]
+    }
+}
+
+/// Write the manifest the app checks before loading anything.
+fn write_manifest(sdk_dir: &Path, shim_name: &str) -> Result<(), String> {
+    let mut files = vec![shim_name.to_owned()];
+    files.extend(sony_runtime_files().iter().map(|name| (*name).to_owned()));
+
+    let entries = files
+        .iter()
+        .map(|name| format!("    \"{name}\""))
+        .collect::<Vec<_>>()
+        .join(",\n");
+
+    let manifest = format!(
+        "{{\n  \"schema_version\": 1,\n  \"files\": [\n{entries}\n  ],\n  \
+         \"notes\": \"Sony Camera Remote SDK runtime files. See docs/sdk-layout.md\"\n}}\n"
+    );
+
+    fs::write(sdk_dir.join("manifest.json"), manifest)
+        .map_err(|err| format!("cannot write manifest.json: {err}"))
+}
+
+/// Say which expected libraries are missing, without failing: a package meant for
+/// users who install the SDK themselves is legitimate.
+fn report_missing_runtime_files(sdk_dir: &Path) {
+    let missing: Vec<&str> = sony_runtime_files()
+        .iter()
+        .copied()
+        .filter(|name| !sdk_dir.join(name).is_file())
+        .collect();
+
+    if !missing.is_empty() {
+        println!("warning: the bundled SDK directory is missing:");
+        for name in missing {
+            println!("           {name}");
+        }
+    }
 }
 
 fn parse_release_options(args: &[String]) -> Result<ReleaseOptions, String> {
@@ -162,6 +297,11 @@ fn parse_release_options(args: &[String]) -> Result<ReleaseOptions, String> {
         match args[index].as_str() {
             "--allow-stub" => options.allow_stub = true,
             "--no-build" => options.no_build = true,
+            "--shim" => {
+                index += 1;
+                let path = args.get(index).ok_or("--shim needs a path after it")?;
+                options.shim = Some(PathBuf::from(path));
+            }
             "--bundle-sdk" => {
                 index += 1;
                 let dir = args
@@ -307,22 +447,37 @@ fn copy_into(staging: &Path, source: &Path) -> Result<(), String> {
         .map_err(|err| format!("cannot copy {}: {err}", source.display()))
 }
 
-fn bundle_sdk(dir: &Path, staging: &Path) -> Result<(), String> {
-    if !dir.is_dir() {
-        return Err(format!("{} is not a directory", dir.display()));
-    }
-    if !dir.join("manifest.json").is_file() {
-        return Err(format!(
-            "{} has no manifest.json; the packaged sdk/ directory must describe its contents \
-             (see docs/sdk-layout.md)",
-            dir.display()
-        ));
+/// Copy Sony's runtime directory into the package's sdk/ directory.
+///
+/// Returns how many files were copied. Whether this is allowed at all is a
+/// licence question, not a technical one: see docs/sdk-layout.md.
+fn bundle_runtime(from: &Path, sdk_dir: &Path) -> Result<usize, String> {
+    if !from.is_dir() {
+        return Err(format!("{} is not a directory", from.display()));
     }
 
-    let destination = staging.join("sdk");
-    copy_dir(dir, &destination)?;
-    println!("bundled runtime SDK from {}", dir.display());
-    Ok(())
+    copy_dir(from, sdk_dir)?;
+
+    fn count(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| {
+                        if entry.path().is_dir() {
+                            count(&entry.path())
+                        } else {
+                            1
+                        }
+                    })
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+
+    let files = count(sdk_dir);
+    println!("bundled {files} Sony runtime files from {}", from.display());
+    Ok(files)
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
@@ -343,7 +498,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn build_info(version: &str, target: &str, sdk: bool, bundled: bool) -> String {
+fn build_info(version: &str, target: &str, shim: Option<&Path>, bundled: usize) -> String {
     let mut info = String::new();
     let _ = writeln!(info, "{APP_NAME} {version}");
     let _ = writeln!(info, "platform: {target}");
@@ -351,33 +506,44 @@ fn build_info(version: &str, target: &str, sdk: bool, bundled: bool) -> String {
     let _ = writeln!(info, "built unix time: {}", unix_now());
     let _ = writeln!(
         info,
-        "sony sdk compiled in: {}",
-        if sdk { "yes" } else { "no" }
+        "sdk shim included: {}",
+        match shim {
+            Some(path) => path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "yes".to_owned()),
+            None => "no".to_owned(),
+        }
     );
-    let _ = writeln!(
-        info,
-        "sony sdk bundled: {}",
-        if bundled { "yes" } else { "no" }
-    );
+    let _ = writeln!(info, "sony runtime libraries bundled: {bundled} files");
     let _ = writeln!(info);
 
-    if sdk {
-        let _ = writeln!(info, "This build can tether a camera.");
-        if !bundled {
+    match shim {
+        Some(_) => {
+            let _ = writeln!(info, "This package can tether a camera.");
+            if bundled == 0 {
+                let _ = writeln!(
+                    info,
+                    "It needs Sony's runtime libraries at run time. Either set TETHER_SDK_DIR, or\n\
+                     add them to the sdk/ directory beside the executable. See docs/sdk-layout.md."
+                );
+            } else {
+                let _ = writeln!(info, "Sony's runtime libraries are included in sdk/.");
+            }
             let _ = writeln!(
                 info,
-                "It needs the Sony SDK at runtime. Set TETHER_SDK_DIR, or place it in an sdk/\n\
-                 directory next to the executable. See docs/sdk-layout.md."
+                "Camera setup is in docs/windows-setup.md: the driver, then PC Remote mode."
             );
         }
-    } else {
-        let _ = writeln!(info, "{STUB_WARNING}.");
-        let _ = writeln!(
-            info,
-            "It was compiled without SONY_SDK_ROOT. Every camera command fails with\n\
-             'the Sony Camera Remote SDK is not configured'. Useful for reviewing the\n\
-             interface and for testing packaging. Not useful for taking photographs."
-        );
+        None => {
+            let _ = writeln!(info, "{STUB_WARNING}.");
+            let _ = writeln!(
+                info,
+                "It was packaged without the SDK shim, so every camera command fails with\n\
+                 'no shim'. Useful for reviewing the interface and for testing packaging.\n\
+                 Not useful for taking photographs."
+            );
+        }
     }
 
     info

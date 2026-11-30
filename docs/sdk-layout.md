@@ -138,11 +138,20 @@ carries the diagnosis.
 | Mode | Command | What ships | Can tether |
 |---|---|---|---|
 | Stub | `cargo xtask release --allow-stub` | exe, docs | No. The tool refuses without the flag, and names the artifact `...-stub` |
-| SDK, user installs | `cargo xtask release` with `SONY_SDK_ROOT` set | exe, docs | Yes, once the user points `TETHER_SDK_DIR` at their SDK |
-| SDK, bundled | `cargo xtask release --bundle-sdk <dir>` | exe, docs, `sdk/` | Yes, out of the box. Only if the licence allows redistribution |
+| SDK, user installs | `cargo xtask release` | exe, docs, `sdk/` holding only the shim | Yes, once the user supplies Sony's libraries |
+| SDK, bundled | `cargo xtask release --bundle-sdk <dir>` | exe, docs, `sdk/` holding the shim and Sony's libraries | Yes, out of the box. Only if the licence allows redistribution |
 
-Every package contains `BUILD-INFO.txt` stating the version, the commit, and whether
-the build can tether. Read it before publishing anything.
+What decides the mode is **the shim**, not `SONY_SDK_ROOT`. The app itself builds
+without the SDK, because the shim is loaded at runtime, so `release` looks for
+`target/shim/...`, which `cargo xtask shim` writes.
+
+The packager writes `sdk/manifest.json` listing the shim and Sony's runtime files,
+so a missing library is named when the app starts instead of surfacing as a
+dynamic-loader error.
+
+Every package contains `BUILD-INFO.txt` stating the version, the commit, whether the
+shim is in it, and how many of Sony's files are bundled. Read it before publishing
+anything.
 
 ## What lands in M1
 

@@ -208,3 +208,22 @@ apart:
 
 If a photographer-facing page needs to mention Visual Studio, CMake or Rust, the
 page is wrong and so is the packaging.
+## 13. Release checklist
+
+What a release needs, in order. Items marked **blocked** cannot be done yet.
+
+| | Item | State |
+|---|---|---|
+| 1 | Version bumped in `Cargo.toml` | Manual, one line |
+| 2 | Shim built against the SDK: `cargo xtask shim` | Needs the SDK and CMake on the build machine. Untested on Windows so far |
+| 3 | Package built: `cargo xtask release` | Works. Refuses to package without a shim unless `--allow-stub` |
+| 4 | Sony's libraries: bundled or user-supplied | **Blocked** on the licence answer. Ask Sony in writing |
+| 5 | Code signing certificate | Not started. Without it Windows shows a SmartScreen warning on first run, which for a photographer-facing tool is close to a failure |
+| 6 | EULA gate on first run | Not started. Planned in `PLAN.md` section 7 |
+| 7 | Tag and publish as a GitHub Release | Works, via `.github/workflows/release.yml`. The self-hosted runner produces a normal release; a hosted runner can only produce a labelled pre-release |
+| 8 | Download works, so the release is worth making | **Blocked** on M2. Today the app can connect, show live view and fire the shutter, but not fetch the file |
+
+Honest summary: the *mechanics* of publishing are done and tested. What is missing
+is the thing that makes a release worth publishing — a photographer cannot yet get
+their photographs out of the camera — plus two decisions (licence, signing) and one
+piece of Windows testing (the shim build).
