@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use backend_sdk::{SdkBackend, sdk_status};
 use camera_core::{
-    BackendEvent, ButtonState, CameraBackend, CameraCapabilities, CameraInfo, CapturedImage,
-    FeatureSupport, FrameRef, Session,
+    AppConfig, BackendEvent, ButtonState, CameraBackend, CameraCapabilities, CameraInfo,
+    CapturedImage, FeatureSupport, FrameRef, Session,
 };
 use eframe::egui;
 
@@ -59,6 +59,12 @@ pub struct TetherApp {
 
     session: Session,
     folder_text: String,
+    prefix_text: String,
+
+    /// Settings, where they came from, and whether they have been changed since.
+    config: AppConfig,
+    config_path: PathBuf,
+    settings_dirty: bool,
 
     last_frame: Option<FrameRef>,
     captures: Vec<CaptureRow>,
@@ -79,9 +85,20 @@ impl TetherApp {
             }
         };
 
-        let root = std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("captures");
+        let config_path = AppConfig::discover_path();
+        let (config, config_problem) = AppConfig::load_or_default(&config_path);
+
+        /*
+         * Default the download folder to a `captures` directory beside the app,
+         * which for a packaged build is inside the unzipped folder. Predictable,
+         * and writable, unlike the working directory of a shortcut.
+         */
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let root = config.resolve_download_dir(&exe_dir);
+        let prefix = config.resolve_prefix();
 
         let newest = camera_core::session::newest_viewable(&root);
         let mut photo = PhotoView::new();
@@ -100,8 +117,12 @@ impl TetherApp {
             info: None,
             capabilities,
             sdk_problem: None,
-            session: Session::new(&root, "capture"),
+            session: Session::new(&root, &prefix),
             folder_text: root.display().to_string(),
+            prefix_text: prefix,
+            config,
+            config_path,
+            settings_dirty: false,
             last_frame: None,
             captures: Vec::new(),
             view,
@@ -121,7 +142,25 @@ impl TetherApp {
         if let Some(path) = &newest {
             app.push_log(format!("showing the newest capture: {}", path.display()));
         }
+        app.push_log(format!("settings: {}", app.config_path.display()));
+        if let Some(problem) = config_problem {
+            app.push_log(format!("settings ignored: {problem}"));
+        }
         app
+    }
+
+    /// Copy what the panels say into the settings file.
+    fn save_settings(&mut self) {
+        self.config.download_dir = Some(self.session.root().to_path_buf());
+        self.config.filename_prefix = self.session.prefix().to_owned();
+
+        match self.config.save(&self.config_path) {
+            Ok(()) => {
+                self.settings_dirty = false;
+                self.push_log(format!("settings saved to {}", self.config_path.display()));
+            }
+            Err(err) => self.push_log(format!("cannot save settings: {err}")),
+        }
     }
 
     fn push_log(&mut self, line: String) {
@@ -304,10 +343,11 @@ impl TetherApp {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    egui::RichText::new(
+                    egui::RichText::new(format!(
                         "Put the shim and Sony's libraries in an sdk folder beside the app, \
-                         or set TETHER_SDK_DIR. See docs/sdk-layout.md.",
-                    )
+                         or set sdk_dir in {} instead. See docs/sdk-layout.md.",
+                        self.config_path.display()
+                    ))
                     .weak(),
                 );
             });
@@ -316,10 +356,48 @@ impl TetherApp {
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Session");
+
         ui.label("Download folder");
-        ui.text_edit_singleline(&mut self.folder_text);
+        if ui.text_edit_singleline(&mut self.folder_text).changed() {
+            self.session.set_root(self.folder_text.trim());
+            self.settings_dirty = true;
+        }
+
+        ui.label("File name prefix");
+        let prefix_response = ui.text_edit_singleline(&mut self.prefix_text);
+        let prefix_ok = self.session.set_prefix(&self.prefix_text).is_ok();
+        if prefix_response.changed() {
+            self.settings_dirty = true;
+        }
+        if !prefix_ok {
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                "letters, digits, dash and underscore only",
+            );
+        }
+
         ui.label(
             egui::RichText::new(format!("files land in {}", self.session.root().display())).weak(),
+        );
+
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(self.settings_dirty, egui::Button::new("Save settings"))
+                .clicked()
+            {
+                self.save_settings();
+            }
+            ui.label(
+                egui::RichText::new(if self.settings_dirty {
+                    "unsaved"
+                } else {
+                    "saved"
+                })
+                .weak(),
+            );
+        });
+        ui.label(
+            egui::RichText::new(format!("settings file: {}", self.config_path.display())).weak(),
         );
         ui.add_space(8.0);
 

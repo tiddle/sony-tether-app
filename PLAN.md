@@ -124,8 +124,9 @@ Rules:
 
 **Runtime**
 
-4. The app loads the shim and Sony's libraries from a directory described in `docs/sdk-layout.md`. Search order: `TETHER_SDK_DIR`, then `sdk/` beside the exe, then `sdk/` in the working directory. Nothing from the vendor is statically linked into the exe.
+4. The app loads the shim and Sony's libraries from a directory described in `docs/sdk-layout.md`. Search order: `TETHER_SDK_DIR`, then `sdk_dir` from the settings file, then `sdk/` beside the exe, then `sdk/` in the working directory. Nothing from the vendor is statically linked into the exe.
 5. A `manifest.json` in that directory lists the files that must be present. Sony's filenames are recorded there in M1, never hard-coded in the source.
+6. Settings live in `tether.toml` (`camera_core::config`). `sdk_dir` in that file is how a build which ships *without* Sony's libraries finds them, and it is what makes bundling optional rather than forced. A missing file means defaults; a malformed one is reported rather than ignored.
 
 **Why runtime instead of static linkage**
 

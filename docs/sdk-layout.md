@@ -94,8 +94,10 @@ Sony's filenames are recorded here rather than hard-coded in the source.
 ## Search order
 
 1. `TETHER_SDK_DIR`, if set.
-2. `sdk/` beside the executable. This is what an installer creates.
-3. `sdk/` in the current working directory, for development.
+2. `sdk_dir` in `tether.toml`. This is the one to tell a user about: it needs no
+   environment variables and no installer.
+3. `sdk/` beside the executable. What an installer would create.
+4. `sdk/` in the current working directory, for development.
 
 The first path that **exists** wins. If it exists but fails validation, that error
 is reported as is, because a broken `sdk/` next to the exe is the common real
@@ -127,9 +129,12 @@ requires the Visual C++ 2015-2022 redistributable. Rust's default
 
 ## When nothing is found
 
-The app still starts. It shows the red banner, and the log line names every path it
-tried. `SdkBackend::connect` returns the same list as an error, so a bug report
-carries the diagnosis.
+The app still starts. It shows a banner naming every path it tried, and the settings
+file to put the right one in. `SdkBackend::connect` returns the same list as an error,
+so a bug report carries the diagnosis.
+
+That order is a pure function, `loader::search_paths`, so it is tested without
+touching the environment or the user's real settings file.
 
 ## Packaging
 

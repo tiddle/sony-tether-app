@@ -98,6 +98,35 @@ gh workflow run release.yml -f build=sdk -f tag=v0.2.0 -f publish=true
 
 Both paths run the tests first, so a red build cannot reach the release page.
 
+## Settings
+
+The app keeps its settings in `tether.toml`.
+
+| Where | When it is used |
+|---|---|
+| `%APPDATA%\tether-app\tether.toml` | Default on Windows |
+| `~/.config/tether-app/tether.toml` | Default elsewhere |
+| Beside the executable | If present. This is what a portable install looks like |
+| `TETHER_CONFIG` | Overrides everything. For tests and for a second profile |
+
+```toml
+# where Sony's Camera Remote SDK files live
+sdk_dir = "C:\\CrSDK\\SimpleCli\\external\\crsdk"
+
+# where captures are saved
+download_dir = "D:\\Photos\\2026-11-30-wedding"
+
+# first part of each file name
+filename_prefix = "wedding"
+```
+
+`sdk_dir` is the important one. **It is how a build that ships without Sony's
+libraries finds them**, which is why bundling them is optional rather than required.
+Change the folder and prefix in the Session panel and press **Save settings**.
+
+The environment variables `TETHER_SDK_DIR` and `TETHER_CONFIG` still work, and still
+win over the file, because scripting and CI need them.
+
 ## Layout
 
 | Path | What it is |

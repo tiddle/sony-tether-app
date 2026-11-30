@@ -1,0 +1,256 @@
+//! Where the app keeps its settings.
+//!
+//! A file rather than environment variables, because the people using this are
+//! photographers. It also settles a licence question: a build that ships without
+//! Sony's libraries can simply be pointed at them, instead of asking the user to
+//! set an environment variable before launching.
+//!
+//! Precedence, highest first:
+//!
+//! 1. `TETHER_SDK_DIR` / `TETHER_CONFIG` environment variables, for tests and for
+//!    portable installs.
+//! 2. `tether.toml` beside the executable, if there is one.
+//! 3. The per-user settings file (`%APPDATA%\tether-app\tether.toml`, or
+//!    `~/.config/tether-app/tether.toml` elsewhere).
+//!
+//! A missing file is not an error: it means "use the defaults". A file that exists
+//! and is malformed *is* an error, because silently ignoring it would look like the
+//! app forgot the settings.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Result, TetherError};
+
+/// Points at a specific settings file. Used by tests and portable installs.
+pub const CONFIG_ENV: &str = "TETHER_CONFIG";
+
+/// File name, wherever it lives.
+pub const CONFIG_FILE: &str = "tether.toml";
+
+/// Everything the user can change between runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    /// Where Sony's runtime libraries are: the directory holding the shim,
+    /// `manifest.json` and Sony's own files. `None` means search the usual places.
+    pub sdk_dir: Option<PathBuf>,
+
+    /// Where captures are written. `None` means a `captures` folder beside the app.
+    pub download_dir: Option<PathBuf>,
+
+    /// Prefix for capture file names, as in `capture_0001.ARW`.
+    pub filename_prefix: String,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            sdk_dir: None,
+            download_dir: None,
+            filename_prefix: "capture".to_owned(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// The per-user settings file for this platform.
+    ///
+    /// Deliberately not the executable's directory: on Windows that is usually
+    /// `C:\Program Files`, which is not writable, and on Linux it may be read-only.
+    pub fn user_path() -> PathBuf {
+        let base = if cfg!(windows) {
+            std::env::var_os("APPDATA").map(PathBuf::from)
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
+                })
+        };
+
+        base.unwrap_or_else(|| PathBuf::from("."))
+            .join("tether-app")
+            .join(CONFIG_FILE)
+    }
+
+    /// The file this run should use.
+    ///
+    /// `TETHER_CONFIG` wins, then a `tether.toml` beside the executable — which is
+    /// what a portable install looks like — then the per-user file.
+    pub fn discover_path() -> PathBuf {
+        if let Some(path) = std::env::var_os(CONFIG_ENV) {
+            if !path.is_empty() {
+                return PathBuf::from(path);
+            }
+        }
+
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let beside = dir.join(CONFIG_FILE);
+                if beside.is_file() {
+                    return beside;
+                }
+            }
+        }
+
+        Self::user_path()
+    }
+
+    /// Read the file. A missing file gives the defaults.
+    pub fn load(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text).map_err(|err| {
+                TetherError::Config(format!("cannot read settings at {}: {err}", path.display()))
+            }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(TetherError::Config(format!(
+                "cannot open settings at {}: {err}",
+                path.display()
+            ))),
+        }
+    }
+
+    /// Read the file, falling back to the defaults when it cannot be read or parsed.
+    ///
+    /// For the app, which should still start and say so rather than refuse. The
+    /// error is returned alongside so it can be shown.
+    pub fn load_or_default(path: &Path) -> (Self, Option<String>) {
+        match Self::load(path) {
+            Ok(config) => (config, None),
+            Err(err) => (Self::default(), Some(err.to_string())),
+        }
+    }
+
+    /// Write the file, creating its directory. Comments survive nothing: this
+    /// rewrites the file, so a hand-written comment is lost on the next save.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let body = toml::to_string_pretty(self)
+            .map_err(|err| TetherError::Config(format!("cannot write settings: {err}")))?;
+
+        let text = format!(
+            "# tether-app settings\n\
+             #\n\
+             # sdk_dir         where Sony's Camera Remote SDK files live. Point this at\n\
+             #                 the folder holding manifest.json and Sony's libraries.\n\
+             # download_dir    where captures are saved.\n\
+             # filename_prefix first part of each file name.\n\
+             \n{body}"
+        );
+
+        std::fs::write(path, text)?;
+        Ok(())
+    }
+
+    /// Where captures should go, given the executable's directory.
+    pub fn resolve_download_dir(&self, exe_dir: &Path) -> PathBuf {
+        match &self.download_dir {
+            Some(dir) if !dir.as_os_str().is_empty() => dir.clone(),
+            _ => exe_dir.join("captures"),
+        }
+    }
+
+    /// The prefix, or the default when the file left it empty.
+    pub fn resolve_prefix(&self) -> String {
+        if self.filename_prefix.trim().is_empty() {
+            "capture".to_owned()
+        } else {
+            self.filename_prefix.clone()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_sane() {
+        let config = AppConfig::default();
+        assert_eq!(config.sdk_dir, None);
+        assert_eq!(config.download_dir, None);
+        assert_eq!(config.resolve_prefix(), "capture");
+        assert_eq!(
+            config.resolve_download_dir(Path::new("/app")),
+            PathBuf::from("/app/captures")
+        );
+    }
+
+    #[test]
+    fn a_missing_file_is_not_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = AppConfig::load(&tmp.path().join("nothing.toml")).unwrap();
+        assert_eq!(config, AppConfig::default());
+    }
+
+    #[test]
+    fn settings_survive_a_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("nested").join(CONFIG_FILE);
+
+        let config = AppConfig {
+            sdk_dir: Some(PathBuf::from("/opt/sony-sdk")),
+            download_dir: Some(PathBuf::from("/photos/shoot")),
+            filename_prefix: "wedding".to_owned(),
+        };
+        config.save(&path).unwrap();
+
+        assert_eq!(AppConfig::load(&path).unwrap(), config);
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored_so_an_older_build_still_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(CONFIG_FILE);
+        std::fs::write(
+            &path,
+            "filename_prefix = \"x\"\nsomething_from_the_future = true\n",
+        )
+        .unwrap();
+
+        let config = AppConfig::load(&path).unwrap();
+        assert_eq!(config.filename_prefix, "x");
+    }
+
+    #[test]
+    fn a_malformed_file_says_where_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(CONFIG_FILE);
+        std::fs::write(&path, "sdk_dir = [unclosed\n").unwrap();
+
+        let message = AppConfig::load(&path).unwrap_err().to_string();
+        assert!(message.contains("cannot read settings"), "{message}");
+        assert!(message.contains(CONFIG_FILE), "{message}");
+    }
+
+    #[test]
+    fn load_or_default_hands_back_the_problem_instead_of_failing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(CONFIG_FILE);
+        std::fs::write(&path, "= not toml\n").unwrap();
+
+        let (config, problem) = AppConfig::load_or_default(&path);
+        assert_eq!(config, AppConfig::default());
+        assert!(problem.is_some());
+    }
+
+    #[test]
+    fn an_empty_prefix_falls_back_rather_than_making_odd_file_names() {
+        let config = AppConfig {
+            filename_prefix: "   ".to_owned(),
+            ..AppConfig::default()
+        };
+        assert_eq!(config.resolve_prefix(), "capture");
+    }
+
+    #[test]
+    fn the_user_path_is_per_user_and_named_after_the_app() {
+        let path = AppConfig::user_path();
+        assert!(path.ends_with(Path::new("tether-app").join(CONFIG_FILE)));
+    }
+}

@@ -56,6 +56,35 @@ impl Session {
     pub fn reserve_through(&mut self, used: u32) {
         self.counter = self.counter.max(used + 1);
     }
+
+    /// Point the session at a different folder, as when the user edits the
+    /// settings. The counter keeps counting: files already written elsewhere are
+    /// not this session's business.
+    pub fn set_root(&mut self, root: impl Into<PathBuf>) {
+        self.root = root.into();
+    }
+
+    /// Change the file name prefix. Rejected when it is empty or contains
+    /// something a file name should not, rather than silently ignored.
+    pub fn set_prefix(&mut self, prefix: &str) -> Result<()> {
+        let trimmed = prefix.trim();
+        let ok = !trimmed.is_empty()
+            && trimmed.len() <= 64
+            && trimmed
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !ok {
+            return Err(TetherError::Config(format!(
+                "invalid file name prefix: {prefix:?} (letters, digits, - and _ only)"
+            )));
+        }
+        self.prefix = trimmed.to_owned();
+        Ok(())
+    }
+
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
 }
 
 fn validate_extension(extension: &str) -> Result<()> {
@@ -160,6 +189,25 @@ mod tests {
         let mut session = Session::new("/tmp/shoot", "capture");
         session.reserve_through(41);
         assert_eq!(session.next_filename("ARW").unwrap(), "capture_0042.ARW");
+    }
+
+    #[test]
+    fn settings_can_repoint_a_session() {
+        let mut session = Session::new("/tmp/one", "capture");
+        session.set_root("/tmp/two");
+        assert_eq!(session.root(), Path::new("/tmp/two"));
+
+        session.set_prefix("wedding").unwrap();
+        assert_eq!(session.next_filename("ARW").unwrap(), "wedding_0001.ARW");
+    }
+
+    #[test]
+    fn a_bad_prefix_is_refused_rather_than_written_to_disk() {
+        let mut session = Session::new("/tmp/shoot", "capture");
+        assert!(session.set_prefix("").is_err());
+        assert!(session.set_prefix("a/b").is_err());
+        assert!(session.set_prefix("../escape").is_err());
+        assert_eq!(session.prefix(), "capture");
     }
 
     #[test]

@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use camera_core::AppConfig;
 use serde::Deserialize;
 
 /// Environment variable that points straight at the SDK directory.
@@ -94,22 +95,25 @@ impl SdkLocation {
     /// near the executable is the common real failure, and silence makes it hard
     /// to diagnose.
     pub fn discover() -> Result<Self, SdkLoadError> {
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        let mut tried: Vec<PathBuf> = Vec::new();
+        let env_dir = std::env::var_os(SDK_DIR_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
 
-        if let Some(dir) = std::env::var_os(SDK_DIR_ENV) {
-            if !dir.is_empty() {
-                candidates.push(PathBuf::from(dir));
-            }
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() {
-                candidates.push(parent.join("sdk"));
-            }
-        }
-        candidates.push(PathBuf::from("sdk"));
+        /*
+         * A malformed settings file is reported by the app itself, which loads it
+         * for its own reasons. Here it just means "no hint from settings".
+         */
+        let config_dir = AppConfig::load(&AppConfig::discover_path())
+            .ok()
+            .and_then(|config| config.sdk_dir)
+            .filter(|dir| !dir.as_os_str().is_empty());
 
-        for candidate in candidates {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+
+        let mut tried = Vec::new();
+        for candidate in search_paths(env_dir, config_dir, exe_dir.as_deref()) {
             if candidate.is_dir() {
                 return Self::from_dir(candidate);
             }
@@ -187,6 +191,32 @@ impl SdkLocation {
     }
 }
 
+/// The directories to try, in order: the environment, the settings file, then
+/// `sdk/` beside the executable, then `sdk/` in the working directory.
+///
+/// A free function taking its inputs, so the order can be tested without touching
+/// the environment or the user's real settings file.
+pub fn search_paths(
+    env_dir: Option<PathBuf>,
+    config_dir: Option<PathBuf>,
+    exe_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+
+    if let Some(dir) = env_dir {
+        candidates.push(dir);
+    }
+    if let Some(dir) = config_dir {
+        candidates.push(dir);
+    }
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join("sdk"));
+    }
+    candidates.push(PathBuf::from("sdk"));
+
+    candidates
+}
+
 /// Sony ships part of the runtime in a subdirectory (Windows and Linux both use
 /// `CrAdapter/`), so manifest entries may be relative paths. They may not escape
 /// the SDK directory: no absolute paths, no drive letters, no `..`. A manifest is
@@ -260,6 +290,32 @@ mod tests {
             }
             other => panic!("expected MissingFiles, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_search_order_is_environment_then_settings_then_beside_the_app() {
+        let paths = search_paths(
+            Some(PathBuf::from("/from-env")),
+            Some(PathBuf::from("/from-config")),
+            Some(Path::new("/app")),
+        );
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/from-env"),
+                PathBuf::from("/from-config"),
+                PathBuf::from("/app/sdk"),
+                PathBuf::from("sdk"),
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_hints_just_drop_out_of_the_list() {
+        let paths = search_paths(None, None, Some(Path::new("/app")));
+        assert_eq!(paths, vec![PathBuf::from("/app/sdk"), PathBuf::from("sdk")]);
+
+        assert_eq!(search_paths(None, None, None), vec![PathBuf::from("sdk")]);
     }
 
     #[test]
