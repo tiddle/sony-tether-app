@@ -581,8 +581,14 @@ fn start_here_text(version: &str, can_tether: bool) -> String {
         text,
         "Keep the sdk folder beside the app. Move the exe on its own and it"
     );
-    let _ = writeln!(text, "cannot find the camera support, and will say so. If that");
-    let _ = writeln!(text, "happens, open tether.toml and set sdk_dir to wherever Sony's");
+    let _ = writeln!(
+        text,
+        "cannot find the camera support, and will say so. If that"
+    );
+    let _ = writeln!(
+        text,
+        "happens, open tether.toml and set sdk_dir to wherever Sony's"
+    );
     let _ = writeln!(text, "files are.");
     let _ = writeln!(text);
     let _ = writeln!(text, "Working today");
