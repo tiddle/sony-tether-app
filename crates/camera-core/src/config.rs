@@ -29,6 +29,14 @@ pub const CONFIG_ENV: &str = "TETHER_CONFIG";
 /// File name, wherever it lives.
 pub const CONFIG_FILE: &str = "tether.toml";
 
+/// Which version of the first-run notices the user has seen.
+///
+/// Sony's SDK agreement requires telling end users two things before they use an
+/// application built on it: that the camera leaves its manufacturer warranty when it
+/// is controlled from a computer, and what the prohibited uses are. Raising this
+/// number re-prompts everyone. See `docs/licence.md`.
+pub const NOTICES_VERSION: u32 = 1;
+
 /// Everything the user can change between runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -42,6 +50,10 @@ pub struct AppConfig {
 
     /// Prefix for capture file names, as in `capture_0001.ARW`.
     pub filename_prefix: String,
+
+    /// The notices version the user has accepted; 0 means none. Stored so the
+    /// screen appears once rather than every launch.
+    pub notices_accepted: u32,
 }
 
 impl Default for AppConfig {
@@ -50,6 +62,7 @@ impl Default for AppConfig {
             sdk_dir: None,
             download_dir: None,
             filename_prefix: "capture".to_owned(),
+            notices_accepted: 0,
         }
     }
 }
@@ -147,6 +160,16 @@ impl AppConfig {
         Ok(())
     }
 
+    /// Has the user seen the notices this build requires?
+    pub fn has_accepted_notices(&self) -> bool {
+        self.notices_accepted >= NOTICES_VERSION
+    }
+
+    /// Record acceptance of the current notices.
+    pub fn accept_notices(&mut self) {
+        self.notices_accepted = NOTICES_VERSION;
+    }
+
     /// Where captures should go, given the executable's directory.
     pub fn resolve_download_dir(&self, exe_dir: &Path) -> PathBuf {
         match &self.download_dir {
@@ -197,6 +220,7 @@ mod tests {
             sdk_dir: Some(PathBuf::from("/opt/sony-sdk")),
             download_dir: Some(PathBuf::from("/photos/shoot")),
             filename_prefix: "wedding".to_owned(),
+            ..AppConfig::default()
         };
         config.save(&path).unwrap();
 
@@ -246,6 +270,37 @@ mod tests {
             ..AppConfig::default()
         };
         assert_eq!(config.resolve_prefix(), "capture");
+    }
+
+    #[test]
+    fn the_notices_are_not_accepted_until_they_are() {
+        let mut config = AppConfig::default();
+        assert!(!config.has_accepted_notices());
+
+        config.accept_notices();
+        assert!(config.has_accepted_notices());
+    }
+
+    #[test]
+    fn acceptance_survives_a_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(CONFIG_FILE);
+
+        let mut config = AppConfig::default();
+        config.accept_notices();
+        config.save(&path).unwrap();
+
+        assert!(AppConfig::load(&path).unwrap().has_accepted_notices());
+    }
+
+    #[test]
+    fn an_older_notices_version_prompts_again() {
+        // What happens when the notices change: an existing user sees them once more.
+        let config = AppConfig {
+            notices_accepted: NOTICES_VERSION - 1,
+            ..AppConfig::default()
+        };
+        assert!(!config.has_accepted_notices());
     }
 
     #[test]

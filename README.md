@@ -79,10 +79,13 @@ Without a shim the tool refuses to package, so a build that cannot tether cannot
 published by accident. `--allow-stub` overrides that, and the artifact is then
 named `...-stub` with the warning in its `BUILD-INFO.txt`.
 
-Whether you may put Sony's libraries in the zip is Sony's decision, not ours. If
-you are unsure, ship without `--bundle-sdk`; users then point `sdk_dir` in
-`tether.toml` at their own copy. See [docs/sdk-layout.md](docs/sdk-layout.md) and
-the release checklist in [PLAN.md](PLAN.md).
+Sony's licence **permits** shipping their runtime libraries inside your application,
+with conditions. [docs/licence.md](docs/licence.md) records what they are; the two
+that matter in code are the first-run notices the app shows before it can be used,
+and never bundling their headers, samples or documentation.
+
+A package built without `--bundle-sdk` works too, and asks the user for `sdk_dir` in
+`tether.toml` instead. See [docs/sdk-layout.md](docs/sdk-layout.md).
 
 For that reason the CI release job **refuses to bundle on a public repository**: an
 artifact there is downloadable by anyone, which is redistribution. It checks

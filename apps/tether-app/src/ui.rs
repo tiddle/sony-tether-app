@@ -11,6 +11,31 @@ use eframe::egui;
 
 use crate::review::PhotoView;
 
+/*
+ * Shown once, before the app can be used. This is a condition of Sony's SDK
+ * licence, not a courtesy: distributors must explain the warranty position and the
+ * prohibited uses to end users and obtain their consent. See docs/licence.md.
+ */
+const NOTICES: &[(&str, &str)] = &[
+    (
+        "Your camera's warranty",
+        "Controlling a camera from a computer puts it outside the manufacturer's warranty \
+         that Sony specifies for it. If your camera is under warranty and that matters to \
+         you, stop here and use the camera on its own.",
+    ),
+    (
+        "Prohibited uses",
+        "Do not use this app or the camera to design, develop, manufacture, customise, use, \
+         install, inspect or store arms; to transport explosives or chemical or biological \
+         weapons; or for military intelligence, surveillance or reconnaissance.",
+    ),
+    (
+        "This app is not made by Sony",
+        "It uses Sony's Camera Remote SDK under Sony's licence. Sony does not make, support \
+         or warrant this app. Support comes from this project, not from Sony.",
+    ),
+];
+
 const LOG_LINES_SHOWN: usize = 8;
 const LOG_LINES_KEPT: usize = 200;
 
@@ -147,6 +172,52 @@ impl TetherApp {
             app.push_log(format!("settings ignored: {problem}"));
         }
         app
+    }
+
+    /// The first-run notices. Until they are accepted the rest of the window is
+    /// behind a modal, so nothing can be used before the conditions are met.
+    fn show_notices(&mut self, ctx: &egui::Context) {
+        let mut accepted = false;
+
+        egui::Modal::new(egui::Id::unique("first-run-notices")).show(ctx, |ui| {
+            ui.set_max_width(580.0);
+            ui.heading("Before you start");
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(
+                    "Three things to know. They come from Sony's licence for the camera \
+                     support this app uses.",
+                )
+                .weak(),
+            );
+            ui.add_space(12.0);
+
+            for (title, body) in NOTICES {
+                ui.label(egui::RichText::new(*title).strong());
+                ui.label(*body);
+                ui.add_space(10.0);
+            }
+
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Full terms: Camera_Remote_SDK_Readme_v2.02.00.pdf, in Sony's Camera \
+                     Remote SDK download.",
+                )
+                .weak(),
+            );
+            ui.add_space(12.0);
+
+            if ui.button("I understand").clicked() {
+                accepted = true;
+            }
+        });
+
+        if accepted {
+            self.config.accept_notices();
+            self.save_settings();
+            self.push_log("first-run notices accepted".to_owned());
+        }
     }
 
     /// Copy what the panels say into the settings file.
@@ -651,6 +722,11 @@ impl eframe::App for TetherApp {
             .show(ui, |ui| self.side_panel(ui));
         egui::Panel::bottom("shutter").show(ui, |ui| self.shutter_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| self.central(ui));
+
+        if !self.config.has_accepted_notices() {
+            let ctx = ui.ctx().clone();
+            self.show_notices(&ctx);
+        }
 
         if self.is_connected() {
             // Live view arrives on a backend thread; keep the UI polling.

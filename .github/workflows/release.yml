@@ -117,26 +117,17 @@ jobs:
       - name: Test
         run: cargo test -p camera-core -p backend-sdk
 
-      # --bundle-sdk copies Sony's runtime libraries into the package. On a public
-      # repository that uploads them to anyone, which is redistribution, and Sony's
-      # licence does not allow it. So it happens only in a private repository, where
-      # an artifact is visible to the owner and collaborators rather than the world.
+      # Bundling Sony's runtime libraries is permitted: the licence grants the right
+      # to "incorporate a binary form of the library file ... into the APPLICATION
+      # SOFTWARE in an inseparable way and distribute the APPLICATION SOFTWARE".
+      # See docs/licence.md for the conditions, which include the first-run notices
+      # this app shows before it can be used.
       #
-      # The app does not need the libraries bundled: `sdk_dir` in tether.toml points
-      # at a copy the user already has. That is why this is optional.
-      #
-      # Read Camera_Remote_SDK_Readme_v2.02.00.pdf before turning it on.
+      # Never bundle the headers, samples or documentation. Those are the SDK, and
+      # republishing them is what the agreement forbids.
       - name: Package
         shell: pwsh
-        run: |
-          if ("${{ github.event.repository.private }}" -eq "true") {
-            Write-Host "Private repository: bundling Sony's runtime libraries."
-            cargo xtask release --bundle-sdk $env:SONY_SDK_ROOT
-          } else {
-            Write-Host "Public repository: packaging without Sony's libraries."
-            Write-Host "The app asks for sdk_dir in tether.toml instead."
-            cargo xtask release
-          }
+        run: cargo xtask release --bundle-sdk $env:SONY_SDK_ROOT
 
       - name: Upload
         uses: actions/upload-artifact@v7

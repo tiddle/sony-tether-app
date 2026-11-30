@@ -25,7 +25,7 @@ The first version is deliberately small. Exposure control, focus point, hot fold
 | Live view | A worker thread polling `GetLiveViewImage` | The SDK has no push API for frames, so there is no SDK thread to reason about |
 | Windows device driver | Sony's libusbK driver must be installed | The camera does not use the in-box PTP driver on Windows |
 | Licence | MIT for our code | Cheap now, reversible while we are the sole author |
-| SDK in repo | Never | Sony's licence does not permit redistribution of headers or libraries |
+| Vendor files in the repo | Never | The licence permits shipping the runtime binaries *inside the application*; it does not permit republishing the SDK, which is what committing headers, samples or libraries would be. See [docs/licence.md](docs/licence.md) |
 | First body | A7 IV only | Broad A7 coverage would double the scope for no MVP value |
 
 ## 3. Scope of the first usable version
@@ -135,7 +135,12 @@ Rules:
 
 **Everything else**
 
-8. On first run the app shows Sony's EULA and records acceptance. It does not proceed until the user accepts.
+8. On first run the app shows three notices and will not proceed until they are
+   accepted: the camera leaves its manufacturer warranty when controlled from a
+   computer, the prohibited uses, and that Sony does not make or support this app.
+   This is a licence condition, not a courtesy — the agreement requires the first two
+   to be explained to end users with their consent obtained. `NOTICES_VERSION` in
+   `camera_core::config` re-prompts everyone when the notices change.
 9. Do not use "Sony" in the product name. Use "works with" wording in documentation and the binary's description. See `README.md`.
 10. The app is MIT. Switching to a proprietary licence is cheap only while we are the sole author: today it is a text edit, after an outside pull request it is a negotiation. Revisit before accepting contributions from others.
 
@@ -152,7 +157,7 @@ CI **cannot** build or test the SDK path. Sony's licence keeps the SDK out of a 
 - Release builds come from a self-hosted runner on the developer's Windows PC, or from that PC by hand.
 - `.github/workflows/release.yml` encodes both kinds: a hosted stub build for packaging tests, and an SDK build that runs only on a self-hosted runner labelled `sony-sdk`.
 - Publishing is opt-in per run: `-f tag=v0.2.0 -f publish=true`. A stub build can only appear as a GitHub pre-release whose title says it cannot tether. A normal release comes only from the SDK build, and both paths run the tests before packaging.
-- **Bundling Sony's libraries is refused in a public repository**, and refused in code rather than in prose: the workflow checks `github.event.repository.private` before it will pass `--bundle-sdk`. An artifact on a public repository is downloadable by anybody, which is redistribution, and that is the clause nobody has read yet. Nothing is lost by this: the package asks for `sdk_dir` in `tether.toml` instead.
+- Bundling is allowed, and the release job passes `--bundle-sdk` unconditionally. The old refusal existed only because the licence was unread; [docs/licence.md](docs/licence.md) settles it. What CI cannot check is that the first-run notices ship with the package, which is why they live in the app rather than in a document.
 - Publishing needs `contents: write` in the workflow. Without it the artifact uploads and the release step fails on permissions.
 - A green run proves compilation and unit tests, not tethering. Tethering is proved on a desk, with the camera plugged in.
 - Automated tethering tests need a self-hosted runner with the body attached. Worth adding from M2 onward; not worth it before M1 works.
@@ -226,9 +231,9 @@ What a release needs, in order. Items marked **blocked** cannot be done yet.
 | 1 | Version bumped in `Cargo.toml` | Manual, one line |
 | 2 | Shim built against the SDK | Automatic: `cargo xtask release` builds it when `SONY_SDK_ROOT` is set. Still untested on Windows |
 | 3 | Package built: `cargo xtask release` | Works. Refuses to package without a shim unless `--allow-stub` |
-| 4 | Sony's libraries: bundled or user-supplied | **Blocked** on the licence answer. Ask Sony in writing |
+| 4 | Sony's libraries: bundled or user-supplied | **Answered.** The licence permits bundling the runtime binaries inside the application. [docs/licence.md](docs/licence.md) records the conditions |
 | 5 | Code signing certificate | Not started. Without it Windows shows a SmartScreen warning on first run, which for a photographer-facing tool is close to a failure |
-| 6 | EULA gate on first run | Not started. Planned in `PLAN.md` section 7 |
+| 6 | First-run notices | **Done.** A modal shows the three notices and blocks use until accepted |
 | 7 | Tag and publish as a GitHub Release | Works, via `.github/workflows/release.yml`. The self-hosted runner produces a normal release; a hosted runner can only produce a labelled pre-release |
 | 8 | Download works, so the release is worth making | **Blocked** on M2. Today the app can connect, show live view and fire the shutter, but not fetch the file |
 
