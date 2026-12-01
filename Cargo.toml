@@ -23,5 +23,13 @@ toml = "1"
 debug = 0
 
 [profile.release]
-lto = "thin"
+# No LTO. Thin LTO over this dependency tree costs about a minute of `cargo build
+# --release` on a four-core runner and buys a few percent of binary size, which for a
+# desktop application is not a trade worth making every release. If size ever matters
+# more than the wait, put it back.
+lto = false
 strip = "symbols"
+# Sixteen codegen units: the default, and the fastest thing to compile. One would give
+# a slightly smaller binary and a much slower build.
+codegen-units = 16
+panic = "abort"

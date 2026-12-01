@@ -73,6 +73,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-release
+          # Keep the build directory even when the run fails. Otherwise a failed
+          # release throws away everything it compiled, and the next attempt pays for
+          # it again — which is the run you are most impatient to see.
+          cache-on-failure: true
 
       - name: Test
         run: cargo test -p camera-core -p backend-sdk
