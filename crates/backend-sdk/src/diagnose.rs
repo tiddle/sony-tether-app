@@ -8,6 +8,7 @@
 //! The rule it exists to enforce: never hide a raw reason behind a friendly message.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use camera_core::AppConfig;
 
@@ -194,10 +195,17 @@ fn load_report() -> Vec<String> {
     lines
 }
 
-/// What the SDK says when asked to find a camera. The raw reason matters more than
-/// the friendly summary.
+/// How long the SDK is given before the diagnostic gives up on it.
+///
+/// The SDK talks to hardware, and hardware can block: on a machine with no camera and
+/// no driver, `EnumCameraObjects` may sit there. A diagnostic that hangs tells nobody
+/// anything, so the work runs on its own thread with a deadline. If it does not come
+/// back, that is reported — a hang is a finding, not a reason to stall.
+const SDK_BUDGET: Duration = Duration::from_secs(15);
+
+/// What the SDK says when asked to find a camera, with the deadline described above.
 fn session_report() -> Vec<String> {
-    let mut lines = vec!["talking to the SDK:".to_owned()];
+    let header = "talking to the SDK:".to_owned();
 
     let shim = ffi::loaded().or_else(|| {
         loader::SdkLocation::discover()
@@ -206,9 +214,38 @@ fn session_report() -> Vec<String> {
     });
 
     let Some(shim) = shim else {
-        lines.push("  skipped: the shim is not loaded".to_owned());
-        return lines;
+        return vec![header, "  skipped: the shim is not loaded".to_owned()];
     };
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let lines = talk_to_sdk(shim);
+        // Nothing is waiting if we already gave up.
+        let _ = sender.send(lines);
+    });
+
+    match receiver.recv_timeout(SDK_BUDGET) {
+        Ok(mut lines) => {
+            let mut all = vec![header];
+            all.append(&mut lines);
+            all
+        }
+        Err(_) => vec![
+            header,
+            format!(
+                "  no answer within {} seconds, so this is where it stops",
+                SDK_BUDGET.as_secs()
+            ),
+            "  the SDK is stuck talking to the hardware. Common causes: no driver".to_owned(),
+            "  installed, a device in a strange state, or security software blocking".to_owned(),
+            "  the USB scan. Sony's own sample is the quickest way to tell those apart.".to_owned(),
+        ],
+    }
+}
+
+/// The SDK work itself, run on a thread so it can be abandoned.
+fn talk_to_sdk(shim: &'static ffi::Shim) -> Vec<String> {
+    let mut lines = Vec::new();
 
     match shim.init() {
         Ok(()) => lines.push("  Init: ok".to_owned()),
@@ -221,7 +258,19 @@ fn session_report() -> Vec<String> {
     match shim.cameras(3) {
         Ok(cameras) if cameras.is_empty() => {
             lines.push("  EnumCameraObjects: no cameras found".to_owned());
-            lines.push(format!("    reason: {}", shim.last_error_text()));
+            let reason = shim.last_error_text();
+            if reason.trim().is_empty() {
+                lines.push(
+                    "    reason: the SDK reported success with no devices, so it is not an"
+                        .to_owned(),
+                );
+                lines.push(
+                    "    error it can name. The camera is absent, asleep, or held by".to_owned(),
+                );
+                lines.push("    another program.".to_owned());
+            } else {
+                lines.push(format!("    reason: {reason}"));
+            }
             lines.push(
                 "    if a camera is connected and Sony's own sample can see it, the usual"
                     .to_owned(),
@@ -246,6 +295,12 @@ fn session_report() -> Vec<String> {
         }
         Err(err) => lines.push(format!("  EnumCameraObjects: failed — {err}")),
     }
+
+    // Put the SDK back where we found it. Nothing depends on it after this, but
+    // leaving it initialised on the way out is the sort of thing that turns a
+    // diagnostic into a hang.
+    shim.release();
+    lines.push("  released".to_owned());
 
     lines
 }

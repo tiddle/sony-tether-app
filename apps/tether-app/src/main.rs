@@ -31,7 +31,13 @@ fn main() -> eframe::Result {
             Some(message) => println!("\n{message}"),
             None => println!("\ncould not work out where to write diagnose.txt"),
         }
-        return Ok(());
+
+        /*
+         * Exit rather than return. The SDK starts threads of its own, and a
+         * diagnostic that leaves the process alive would hang a build pipeline —
+         * which is exactly what happened the first time this ran in CI.
+         */
+        std::process::exit(0);
     }
 
     let options = eframe::NativeOptions {

@@ -133,8 +133,16 @@ jobs:
           $root = (Get-ChildItem package-check -Directory | Select-Object -First 1).FullName
           $app = Join-Path $root "tether-app.exe"
 
+          # Run it as a job with a deadline. The first version of this step hung the
+          # release for ten minutes because the SDK can block on hardware, and a stuck
+          # pipeline is worse than a failed one.
+          $job = Start-Job -ScriptBlock { & $using:app --diagnose }
+          if (-not (Wait-Job $job -Timeout 90)) {
+            Stop-Job $job
+            throw "diagnose did not finish within 90 seconds"
+          }
+          $report = Receive-Job $job | Out-String
           Write-Host "`n--- $app --diagnose"
-          $report = & $app --diagnose 2>&1 | Out-String
           Write-Host $report
 
           if ($report -match "not found; looked in") {
