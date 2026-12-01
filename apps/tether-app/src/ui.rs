@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -314,20 +314,29 @@ impl TetherApp {
     /// The SDK takes a directory and a file name, and it is not documented whether it
     /// honours both. So rather than trusting our own record of where the file went,
     /// look, and say what was actually found.
-    fn finish_transfer(&mut self, filename: &str) {
+    fn finish_transfer(&mut self, reported_name: &str) {
         let expected = self
             .in_flight
             .iter()
-            .find(|(_, path)| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy() == filename)
-                    .unwrap_or(false)
-            })
+            .find(|(_, path)| same_file_name(path, reported_name))
             .map(|(handle, path)| (*handle, path.clone()));
+
+        /*
+         * Second chance. The camera is free to name the file itself, and if it did, no
+         * amount of name comparison will help — so look at what is actually on disk.
+         * A download that worked but was not recognised is worse than one that failed:
+         * the photograph is there and the app says it is not.
+         */
+        let expected = expected.or_else(|| {
+            self.in_flight
+                .iter()
+                .find(|(_, path)| path.is_file())
+                .map(|(handle, path)| (*handle, path.clone()))
+        });
 
         let Some((handle, path)) = expected else {
             self.push_log(format!(
-                "{filename} finished, but we have no record of asking for it"
+                "{reported_name} finished, but we have no record of asking for it"
             ));
             return;
         };
@@ -359,7 +368,7 @@ impl TetherApp {
 
         let Some(landed) = landed else {
             self.push_log(format!(
-                "the camera reported {filename} as finished, but no file appeared in {}",
+                "the camera reported {reported_name} as finished, but no file appeared in {}",
                 self.session.root().display()
             ));
             return;
@@ -848,6 +857,11 @@ impl TetherApp {
 
         ui.add_space(8.0);
         ui.separator();
+        ui.heading("Live view");
+        ui.label(egui::RichText::new(self.live.status()).weak());
+
+        ui.add_space(8.0);
+        ui.separator();
         ui.heading("Capabilities");
         match &self.info {
             None => {
@@ -1081,5 +1095,58 @@ impl eframe::App for TetherApp {
             // Live view arrives on a backend thread; keep the UI polling.
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
+    }
+}
+
+/// Whether a path we chose and a name the camera reported are the same file.
+///
+/// The SDK answers with the full path it wrote, not the file name it was given:
+///
+/// ```text
+/// C:\Users\windo\...\captures\DSC07401.JPG finished, but we have no record of
+/// asking for it
+/// ```
+///
+/// Comparing the two directly therefore never matches, and the photograph sits in the
+/// folder while the app reports failure. Both separators count as separators, and the
+/// comparison ignores case, because Windows does.
+fn same_file_name(path: &Path, reported: &str) -> bool {
+    let ours = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let theirs = reported
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+
+    !ours.is_empty() && ours == theirs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn a_reported_full_path_matches_the_file_we_asked_for() {
+        let ours = Path::new("C:\\photos\\captures\\DSC07401.JPG");
+        assert!(same_file_name(ours, "DSC07401.JPG"));
+        assert!(same_file_name(ours, "C:\\photos\\captures\\DSC07401.JPG"));
+        assert!(same_file_name(ours, "/photos/captures/DSC07401.JPG"));
+    }
+
+    #[test]
+    fn the_comparison_ignores_case_because_windows_does() {
+        let ours = Path::new("C:\\photos\\captures\\DSC07401.JPG");
+        assert!(same_file_name(ours, "dsc07401.jpg"));
+    }
+
+    #[test]
+    fn a_different_photograph_does_not_match() {
+        let ours = Path::new("C:\\photos\\captures\\DSC07401.JPG");
+        assert!(!same_file_name(ours, "DSC07402.JPG"));
+        assert!(!same_file_name(ours, ""));
     }
 }

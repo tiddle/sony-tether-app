@@ -20,6 +20,9 @@ pub struct LiveView {
     /// Counts frames, so the window can say whether anything is arriving at all.
     received: u64,
     note: String,
+    /// When the last frame arrived, and what went wrong most recently.
+    last_frame_at: Option<std::time::Instant>,
+    last_error: Option<String>,
 }
 
 impl Default for LiveView {
@@ -36,13 +39,35 @@ impl LiveView {
             pixels: egui::Vec2::ZERO,
             received: 0,
             note: String::new(),
+            last_frame_at: None,
+            last_error: None,
         }
     }
 
     /// A frame arrived. Cheap: nothing is decoded here.
     pub fn receive(&mut self, frame: FrameRef) {
         self.received += 1;
+        self.last_frame_at = Some(std::time::Instant::now());
         self.pending = Some(frame);
+    }
+
+    /// What live view is doing, in one line.
+    ///
+    /// "Live view is not working" covers three different problems — the camera is not
+    /// sending, the frames will not decode, or nothing is being drawn — and this says
+    /// which. It is shown in the window so nothing has to be guessed from a log.
+    pub fn status(&self) -> String {
+        if let Some(error) = &self.last_error {
+            return error.clone();
+        }
+        match self.last_frame_at {
+            None => "no frames yet".to_owned(),
+            Some(at) => format!(
+                "{} frame(s), last {:.1}s ago",
+                self.received,
+                at.elapsed().as_secs_f32()
+            ),
+        }
     }
 
     /// Forget everything, as when the camera goes away.
@@ -51,6 +76,8 @@ impl LiveView {
         self.showing = None;
         self.pixels = egui::Vec2::ZERO;
         self.note.clear();
+        self.last_frame_at = None;
+        self.last_error = None;
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -129,6 +156,7 @@ impl LiveView {
                 );
             }
             Err(err) => {
+                self.last_error = Some(format!("cannot decode a live-view frame: {err}"));
                 self.note = format!("cannot decode a live-view frame: {err}");
             }
         }
