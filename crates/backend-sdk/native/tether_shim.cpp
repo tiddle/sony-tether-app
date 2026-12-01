@@ -232,6 +232,30 @@ public:
         emit(TETHER_EV_CONTENTS_TRANSFER, static_cast<int32_t>(notify), detail);
     }
 
+    /*
+     * RemoteTransfer mode tells us when the card's contents list changes, and how
+     * far a copy has got. This is how a photograph becomes available without
+     * polling, and how progress reaches the window without blocking a thread.
+     */
+    void OnNotifyRemoteTransferContentsListChanged(CrInt32u notify,
+                                                   CrInt32u slotNumber,
+                                                   CrInt32u addSize) override {
+        char detail[32];
+        std::snprintf(detail, sizeof(detail), "%u", addSize);
+        emit(TETHER_EV_CONTENTS_CHANGED, static_cast<int32_t>(notify), detail_slot(slotNumber, detail));
+    }
+
+    void OnNotifyRemoteTransferResult(CrInt32u notify,
+                                      CrInt32u per,
+                                      CrChar* filename) override {
+        char code[16];
+        std::snprintf(code, sizeof(code), "%u", per);
+        emit(TETHER_EV_TRANSFER_PROGRESS, static_cast<int32_t>(per),
+             text_from(filename));
+        (void)notify;
+        (void)code;
+    }
+
     void OnNotifyPostViewImage(CrChar* filename,
                                CrInt32u size) override {
         char detail[64];
@@ -254,6 +278,11 @@ public:
     }
 
 private:
+    /* "slot:added", because the two numbers are both interesting and one int is not enough. */
+    static std::string detail_slot(CrInt32u slot, const char* added) {
+        return std::to_string(slot) + ":" + std::string(added);
+    }
+
     /*
      * Copy what we need under the lock, then release it before calling out. The
      * Rust side may call back into the shim, which would deadlock otherwise.
@@ -370,7 +399,8 @@ int32_t tether_enum_cameras(char* buf, int32_t len, int32_t timeout_sec) {
     return write_out(buf, len, json);
 }
 
-int32_t tether_connect(int32_t index, tether_event_cb cb, void* user) {
+int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
+                       int32_t mode) {
     std::lock_guard<std::mutex> lock(g_mutex);
 
     if (!g_state.initialised) {
@@ -404,10 +434,21 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user) {
     g_state.user = user;
     g_state.callback = new ShimCallback();
 
+    /*
+     * RemoteTransfer, by default: the camera stays under remote control while its
+     * card can be read, so taking a photograph and fetching it do not need a
+     * disconnect and reconnect. ContentsTransfer is kept for bulk work.
+     */
+    SCRSDK::CrSdkControlMode control_mode = SCRSDK::CrSdkControlMode_Remote;
+    if (mode == 1) {
+        control_mode = SCRSDK::CrSdkControlMode_ContentsTransfer;
+    } else if (mode == 2) {
+        control_mode = SCRSDK::CrSdkControlMode_RemoteTransfer;
+    }
+
     SCRSDK::CrError error = SCRSDK::Connect(
         const_cast<SCRSDK::ICrCameraObjectInfo*>(info), g_state.callback,
-        &g_state.handle, SCRSDK::CrSdkControlMode_Remote,
-        SCRSDK::CrReconnecting_ON);
+        &g_state.handle, control_mode, SCRSDK::CrReconnecting_ON);
     if (error != 0) {
         delete g_state.callback;
         g_state.callback = nullptr;
@@ -630,6 +671,106 @@ int32_t tether_shutter(void) {
                                 SCRSDK::CrCommandParam_Up);
     if (error != 0) {
         return fail_sdk("SendCommand(Release, Up)", error);
+    }
+    return TETHER_OK;
+}
+
+int32_t tether_contents_json(char* buf, int32_t len) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+
+    if (!g_state.connected) {
+        return fail(TETHER_ERR_NOT_CONNECTED, "no camera is connected");
+    }
+
+    std::string json = "[";
+
+    /* Both card slots are worth asking about; the camera answers for empty ones. */
+    for (SCRSDK::CrSlotNumber slot = SCRSDK::CrSlotNumber_Slot1;
+         slot <= SCRSDK::CrSlotNumber_Slot2;
+         slot = static_cast<SCRSDK::CrSlotNumber>(static_cast<CrInt32u>(slot) + 1)) {
+        SCRSDK::CrCaptureDate* dates = nullptr;
+        CrInt32u date_count = 0;
+        SCRSDK::CrError error = SCRSDK::GetRemoteTransferCapturedDateList(
+            g_state.handle, slot, &dates, &date_count);
+        if (error != 0 || dates == nullptr) {
+            continue;
+        }
+
+        /* Ask for everything; the camera decides what "everything" is. */
+        SCRSDK::CrCaptureDate any_date;
+        SCRSDK::CrContentsInfo* contents = nullptr;
+        CrInt32u content_count = 0;
+        error = SCRSDK::GetRemoteTransferContentsInfoList(
+            g_state.handle, slot, SCRSDK::CrGetContentsInfoListType_All,
+            &any_date, 0, &contents, &content_count);
+
+        if (error == 0 && contents != nullptr) {
+            for (CrInt32u i = 0; i < content_count; ++i) {
+                const SCRSDK::CrContentsInfo& item = contents[i];
+                if (item.dummyContent) {
+                    continue;
+                }
+                for (CrInt32u f = 0; f < item.filesNum; ++f) {
+                    const SCRSDK::CrContentsFile& file = item.files[f];
+                    const std::string name = text_from(
+                        reinterpret_cast<const CrChar*>(file.filePath));
+                    if (name.empty()) {
+                        continue;
+                    }
+                    if (json.size() > 1) {
+                        json += ",";
+                    }
+                    json += "{\"slot\":" +
+                            std::to_string(static_cast<CrInt32u>(slot));
+                    json += ",\"content_id\":" + std::to_string(item.contentId);
+                    json += ",\"file_id\":" + std::to_string(file.fileId);
+                    json += ",\"name\":\"" + json_escape(name) + "\"";
+                    json += ",\"size\":" +
+                            std::to_string(static_cast<unsigned long long>(
+                                file.fileSize));
+                    json += ",\"format\":" +
+                            std::to_string(static_cast<uint32_t>(file.fileFormat));
+                    json += "}";
+                }
+            }
+            SCRSDK::ReleaseRemoteTransferContentsInfoList(g_state.handle,
+                                                          contents);
+        }
+
+        SCRSDK::ReleaseRemoteTransferCapturedDateList(g_state.handle, dates);
+    }
+
+    json += "]";
+    return write_out(buf, len, json);
+}
+
+int32_t tether_pull_content(uint32_t slot, uint32_t content_id, uint32_t file_id,
+                            const char* dir, const char* name) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+
+    if (!g_state.connected) {
+        return fail(TETHER_ERR_NOT_CONNECTED, "no camera is connected");
+    }
+    if (dir == nullptr || name == nullptr || *dir == '\0' || *name == '\0') {
+        return fail(TETHER_ERR_BAD_ARGUMENT, "pull needs a directory and a name");
+    }
+
+    /*
+     * Sony's own sample uses 80 MB on Windows and 16 MB on Linux. The camera
+     * writes the file in blocks of this size and reports progress as it goes.
+     */
+#if defined(_WIN32)
+    const CrInt32u division_size = 0x5000000;
+#else
+    const CrInt32u division_size = 0x1000000;
+#endif
+
+    SCRSDK::CrError error = SCRSDK::GetRemoteTransferContentsDataFile(
+        g_state.handle, static_cast<SCRSDK::CrSlotNumber>(slot), content_id, file_id,
+        division_size, const_cast<CrChar*>(dir), const_cast<CrChar*>(name));
+
+    if (error != 0) {
+        return fail_sdk("GetRemoteTransferContentsDataFile", error);
     }
     return TETHER_OK;
 }

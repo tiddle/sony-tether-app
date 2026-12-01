@@ -24,8 +24,19 @@ pub trait CameraBackend: Send {
     /// Move the shutter button. Backends must accept `Released` even when idle.
     fn shutter(&mut self, state: ButtonState) -> Result<()>;
 
-    /// Copy one capture from the camera to `dest`, emitting progress events.
-    /// `dest` is a full file path chosen by the caller.
+    /// Everything currently on the camera's cards.
+    ///
+    /// The app calls this when the camera says its contents changed, then decides
+    /// what is new. Ordering is the camera's business, so do not rely on it: work
+    /// out what is new by comparing with what has already been fetched.
+    fn list_contents(&self) -> Result<Vec<CapturedImage>>;
+
+    /// Start copying one capture to `dest`, a full file path chosen by the caller.
+    ///
+    /// Returns once the camera has been asked. The copy itself is asynchronous:
+    /// progress and completion arrive as [`BackendEvent::DownloadProgress`] and
+    /// [`BackendEvent::DownloadFinished`], because a 33 MP RAW is not something to
+    /// block a thread on.
     fn download(&mut self, image: &CapturedImage, dest: &Path) -> Result<()>;
 
     /// Every device property the camera reports, as JSON.

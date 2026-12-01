@@ -231,6 +231,73 @@ Run `connect.exe` from a terminal (not by double-clicking, or you lose the outpu
 It prints usage, connects, sets a save folder on the PC, then waits for input; type
 `q` to quit.
 
+## M2: fetching the photographs
+
+Written and compiled, validated against the real library except for the parts that
+need a camera.
+
+### The mode matters
+
+Content transfer is not available in `CrSdkControlMode_Remote`, which is what we
+originally connected with. Sony provides three modes, and the compatibility table's
+R, C and T columns are them:
+
+| Mode | What it does |
+|---|---|
+| `Remote` | remote control only |
+| `ContentsTransfer` | media access, no shooting. The older way, and faster for bulk |
+| `RemoteTransfer` | **both at once.** Remote control and file transfer without a disconnect |
+
+We connect with `RemoteTransfer`. Sony's documentation is explicit that it "allows
+the user to execute the shooting process even during contents transfer", and warns
+that throughput is lower than ContentsTransfer, recommending that mode for bulk or
+large video.
+
+### The sequence
+
+```c
+GetRemoteTransferCapturedDateList(handle, slot, &dates, &dateCount);
+GetRemoteTransferContentsInfoList(handle, slot, CrGetContentsInfoListType_All,
+                                  &anyDate, 0, &contents, &contentCount);
+// each CrContentsInfo holds a contentId and files[] of CrContentsFile,
+// each with a fileId, filePath and fileSize
+ReleaseRemoteTransferContentsInfoList(handle, contents);
+ReleaseRemoteTransferCapturedDateList(handle, dates);
+
+GetRemoteTransferContentsDataFile(handle, slot, contentId, fileId,
+                                  divisionSize, dir, name);
+```
+
+`divisionSize` is how much the camera sends per block. Sony's own sample uses
+`0x5000000` (80 MB) on Windows and `0x1000000` (16 MB) on Linux; we use the same.
+
+The transfer is **asynchronous**. `GetRemoteTransferContentsDataFile` returns as soon
+as the camera has been asked, and the file arrives while progress is reported
+through `OnNotifyRemoteTransferResult(notify, percent, filename)`. Completion is
+100 percent. That is why our `CameraBackend::download` returns immediately rather
+than blocking: a 33 MP RAW over Wi-Fi is not something to hold a thread for.
+
+The contents list is maintained by the SDK, which tells us when it grows through
+`OnNotifyRemoteTransferContentsListChanged(notify, slot, added)`. So nothing polls.
+
+### How the app decides what is new
+
+Not by position: the camera does not promise an order. Every item the shim reports
+is packed into one opaque id — 16 bits of slot, 32 of content id, 16 of file id —
+and the app keeps the set of ids it has seen. Anything absent from that set is new,
+and is fetched if "fetch each photograph as it is taken" is ticked.
+
+File names come from the camera, reduced to their last path component, and a name
+already present in the folder gains a suffix rather than overwriting. Cameras reuse
+names after 9999 frames, and quietly replacing yesterday's photograph is not
+acceptable behaviour for a tethering tool.
+
+### Still to prove
+
+Everything above is proved to compile, link and load, and the pure parts are unit
+tested. The camera-facing half — that a card reports its contents, and that a file
+lands intact — needs the camera. That is the next session on the Windows PC.
+
 ## What M2 adds
 
 - `PullContentsFile(handle, contentHandle, CrPropertyStillImageTransSize_Original, dir, name)`

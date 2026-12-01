@@ -62,8 +62,8 @@ pub type FrameRef = Arc<LiveViewFrame>;
 
 /// A capture that exists on the camera's card and can be downloaded.
 ///
-/// `handle` is opaque to the app. It is whatever the backend needs in order to
-/// find the image again later.
+/// `handle` is opaque to the app. It is whatever the backend needs to find the
+/// image again later; see the backend for how it is built.
 #[derive(Clone, Debug)]
 pub struct CapturedImage {
     pub handle: u64,
@@ -81,10 +81,20 @@ pub enum BackendEvent {
     Disconnected,
     Frame(FrameRef),
     Captured(CapturedImage),
+    /// The camera says its card changed: something new to fetch. `added` is how
+    /// many items appeared, when the camera bothers to say.
+    ContentsChanged {
+        slot: u32,
+        added: u32,
+    },
+    /// A copy is under way. `percent` is what the camera reports, 0 to 100.
     DownloadProgress {
-        handle: u64,
-        received: u64,
-        total: u64,
+        filename: String,
+        percent: u32,
+    },
+    /// A copy finished. The file is on disk, not necessarily complete-but-broken.
+    DownloadFinished {
+        filename: String,
     },
     Log(String),
     Error(String),

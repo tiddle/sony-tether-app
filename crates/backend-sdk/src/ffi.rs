@@ -11,7 +11,7 @@
 //!
 //! This module is the only place in the project that contains `unsafe`.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -20,13 +20,15 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 1;
+pub const ABI_VERSION: i32 = 2;
 
 /// Largest manifest of cameras we will read. Far more than a tether rig needs.
 const ENUM_BUFFER: usize = 16 * 1024;
 /// A connected A7 IV reports a few hundred properties.
 const PROPERTY_BUFFER: usize = 512 * 1024;
 const INFO_BUFFER: usize = 4 * 1024;
+/// A card can hold thousands of images; each entry is about a hundred bytes.
+const CONTENT_BUFFER: usize = 4 * 1024 * 1024;
 
 const OK: i32 = 0;
 
@@ -34,7 +36,7 @@ type AbiVersionFn = unsafe extern "C" fn() -> c_int;
 type InitFn = unsafe extern "C" fn() -> c_int;
 type ReleaseFn = unsafe extern "C" fn();
 type EnumFn = unsafe extern "C" fn(*mut c_char, c_int, c_int) -> c_int;
-type ConnectFn = unsafe extern "C" fn(c_int, EventCallback, *mut c_void) -> c_int;
+type ConnectFn = unsafe extern "C" fn(c_int, EventCallback, *mut c_void, c_int) -> c_int;
 type DisconnectFn = unsafe extern "C" fn() -> c_int;
 type DeviceInfoFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
 type PropertiesFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
@@ -42,6 +44,8 @@ type LiveViewInfoFn = unsafe extern "C" fn(*mut c_int, *mut c_int, *mut c_int) -
 type LiveViewFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_int, *mut u32) -> c_int;
 type FocusLockFn = unsafe extern "C" fn(c_int) -> c_int;
 type ShutterFn = unsafe extern "C" fn() -> c_int;
+type ContentsFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
+type PullFn = unsafe extern "C" fn(u32, u32, u32, *const c_char, *const c_char) -> c_int;
 type LastErrorFn = unsafe extern "C" fn() -> *const c_char;
 
 /// The signature the shim calls back on. `detail` is a UTF-8 C string that is
@@ -59,6 +63,58 @@ pub mod event {
     pub const OPERATION_COMPLETE: i32 = 7;
     pub const WARNING: i32 = 8;
     pub const ERROR: i32 = 9;
+    /// New content appeared on a card. `code` is the slot, `detail` is "slot:added".
+    pub const CONTENTS_CHANGED: i32 = 10;
+    /// `code` is the percentage copied, `detail` the file name.
+    pub const TRANSFER_PROGRESS: i32 = 11;
+}
+
+/// What the camera is asked to do, mirroring the `TETHER_MODE_` values.
+pub mod mode {
+    pub const REMOTE: i32 = 0;
+    pub const CONTENTS_TRANSFER: i32 = 1;
+    /// Remote control *and* file transfer at once. What a tethering app wants: a
+    /// photograph can be fetched without giving up the live view.
+    pub const REMOTE_TRANSFER: i32 = 2;
+}
+
+/// One item on a card, as the shim reports it.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ContentEntry {
+    pub slot: u32,
+    pub content_id: u32,
+    pub file_id: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+impl ContentEntry {
+    /// The file name without any directory part. Cameras sometimes report a full
+    /// path, and a path from a camera is not something to write to disk unexamined.
+    pub fn file_name(&self) -> String {
+        camera_core::session::safe_file_name(&self.name)
+    }
+}
+
+/// Pack the three numbers that identify a photograph into one opaque id.
+///
+/// The app only ever passes this back to us, so the layout is our business:
+/// 16 bits of slot, 32 of content id, 16 of file id.
+pub fn pack_content(entry: &ContentEntry) -> u64 {
+    ((u64::from(entry.slot) & 0xFFFF) << 48)
+        | ((u64::from(entry.content_id) & 0xFFFF_FFFF) << 16)
+        | (u64::from(entry.file_id) & 0xFFFF)
+}
+
+/// Unpack an id from [`pack_content`].
+pub fn unpack_content(handle: u64) -> (u32, u32, u32) {
+    (
+        ((handle >> 48) & 0xFFFF) as u32,
+        ((handle >> 16) & 0xFFFF_FFFF) as u32,
+        (handle & 0xFFFF) as u32,
+    )
 }
 
 /// One camera found by the enumeration.
@@ -97,6 +153,8 @@ pub struct Shim {
     disconnect: DisconnectFn,
     device_info: DeviceInfoFn,
     properties: PropertiesFn,
+    contents: ContentsFn,
+    pull_content: PullFn,
     live_view_info: LiveViewInfoFn,
     live_view: LiveViewFn,
     focus_lock: FocusLockFn,
@@ -144,6 +202,8 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
         disconnect: fetch(&library, b"tether_disconnect\0")?,
         device_info: fetch(&library, b"tether_device_info\0")?,
         properties: fetch(&library, b"tether_properties\0")?,
+        contents: fetch(&library, b"tether_contents_json\0")?,
+        pull_content: fetch(&library, b"tether_pull_content\0")?,
         live_view_info: fetch(&library, b"tether_live_view_info\0")?,
         live_view: fetch(&library, b"tether_live_view\0")?,
         focus_lock: fetch(&library, b"tether_focus_lock\0")?,
@@ -268,8 +328,8 @@ impl Shim {
         })
     }
 
-    pub fn connect(&self, index: i32) -> Result<()> {
-        let code = unsafe { (self.connect)(index, trampoline, std::ptr::null_mut()) };
+    pub fn connect(&self, index: i32, mode: i32) -> Result<()> {
+        let code = unsafe { (self.connect)(index, trampoline, std::ptr::null_mut(), mode) };
         self.check(code, "tether_connect")
     }
 
@@ -329,6 +389,41 @@ impl Shim {
             return Err(self.error("tether_properties"));
         }
         Ok(buffer_to_string(&buffer, written as usize))
+    }
+
+    /// Everything on the camera's cards.
+    pub fn contents(&self) -> Result<Vec<ContentEntry>> {
+        let mut buffer = vec![0 as c_char; CONTENT_BUFFER];
+        let written = unsafe { (self.contents)(buffer.as_mut_ptr(), CONTENT_BUFFER as c_int) };
+        if written < 0 {
+            return Err(self.error("tether_contents_json"));
+        }
+
+        let json = buffer_to_string(&buffer, written as usize);
+        serde_json::from_str(&json)
+            .map_err(|err| TetherError::Config(format!("cannot read the camera's contents: {err}")))
+    }
+
+    /// Start copying one item to `dir`/`name`. Returns as soon as the camera has
+    /// been asked; progress arrives through the event sink.
+    pub fn pull_content(&self, entry: &ContentEntry, dir: &Path, name: &str) -> Result<()> {
+        let dir_text = dir.to_string_lossy().to_string();
+        let dir_c = CString::new(dir_text.as_str()).map_err(|_| {
+            TetherError::Config("the download folder contains a NUL byte".to_owned())
+        })?;
+        let name_c = CString::new(name)
+            .map_err(|_| TetherError::Config("the file name contains a NUL byte".to_owned()))?;
+
+        let code = unsafe {
+            (self.pull_content)(
+                entry.slot,
+                entry.content_id,
+                entry.file_id,
+                dir_c.as_ptr(),
+                name_c.as_ptr(),
+            )
+        };
+        self.check(code, "tether_pull_content")
     }
 
     /// Width, height and required buffer size of a live-view image.
@@ -419,6 +514,30 @@ mod tests {
             buffer[index] = *byte as c_char;
         }
         assert_eq!(buffer_to_string(&buffer, 7), "{\"a\":1}");
+    }
+
+    #[test]
+    fn a_content_id_survives_being_packed_and_unpacked() {
+        let entry = ContentEntry {
+            slot: 2,
+            content_id: 0xDEAD_BEEF,
+            file_id: 1234,
+            name: "DSC01234.ARW".to_owned(),
+            size: 34_000_000,
+        };
+        assert_eq!(unpack_content(pack_content(&entry)), (2, 0xDEAD_BEEF, 1234));
+    }
+
+    #[test]
+    fn a_camera_path_is_reduced_to_a_file_name() {
+        let entry = ContentEntry {
+            slot: 1,
+            content_id: 1,
+            file_id: 1,
+            name: "DCIM/100MSDCF/DSC01234.ARW".to_owned(),
+            size: 0,
+        };
+        assert_eq!(entry.file_name(), "DSC01234.ARW");
     }
 
     #[test]

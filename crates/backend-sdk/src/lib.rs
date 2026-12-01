@@ -204,7 +204,8 @@ impl CameraBackend for SdkBackend {
             camera.model, camera.name, camera.connection
         )));
 
-        shim.connect(camera.index)?;
+        // RemoteTransfer keeps the camera under control while its card is readable.
+        shim.connect(camera.index, ffi::mode::REMOTE_TRANSFER)?;
         let info = shim.connected_camera()?;
         self.emit(BackendEvent::Connected(info.clone()));
 
@@ -262,12 +263,49 @@ impl CameraBackend for SdkBackend {
         }
     }
 
-    fn download(&mut self, _image: &CapturedImage, _dest: &std::path::Path) -> Result<()> {
-        // M2. The plan is PullContentsFile with CrPropertyStillImageTransSize_Original;
-        // see docs/m1-binding.md.
-        Err(TetherError::Unimplemented(
-            "downloading a capture lands in M2",
-        ))
+    fn list_contents(&self) -> Result<Vec<CapturedImage>> {
+        let shim = ffi::loaded().ok_or(TetherError::NotConnected)?;
+
+        let captures = shim
+            .contents()?
+            .into_iter()
+            .map(|entry| CapturedImage {
+                handle: ffi::pack_content(&entry),
+                filename_hint: entry.file_name(),
+                size_bytes: entry.size,
+            })
+            .collect();
+
+        Ok(captures)
+    }
+
+    fn download(&mut self, image: &CapturedImage, dest: &std::path::Path) -> Result<()> {
+        let shim = ffi::loaded().ok_or(TetherError::NotConnected)?;
+
+        let (slot, content_id, file_id) = ffi::unpack_content(image.handle);
+        let dir = dest
+            .parent()
+            .ok_or_else(|| TetherError::Config(format!("{} has no folder", dest.display())))?;
+        let name = dest
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .ok_or_else(|| TetherError::Config(format!("{} has no file name", dest.display())))?;
+
+        let entry = ffi::ContentEntry {
+            slot,
+            content_id,
+            file_id,
+            name: name.clone(),
+            size: image.size_bytes,
+        };
+
+        self.emit(BackendEvent::Log(format!(
+            "fetching {} ({:.1} MB)",
+            name,
+            image.size_bytes as f64 / 1_048_576.0
+        )));
+
+        shim.pull_content(&entry, dir, &name)
     }
 
     fn properties_json(&self) -> Result<String> {
@@ -295,6 +333,26 @@ fn forward_event(event: i32, code: i32, detail: String) {
         ffi::event::OPERATION_COMPLETE => {
             BackendEvent::Log(format!("operation 0x{code:08X} finished"))
         }
+        ffi::event::CONTENTS_CHANGED => {
+            // "slot:added", as the shim formats it.
+            let (slot, added) = detail
+                .split_once(':')
+                .map(|(slot, added)| {
+                    (
+                        slot.parse::<u32>().unwrap_or(0),
+                        added.parse::<u32>().unwrap_or(0),
+                    )
+                })
+                .unwrap_or((0, 0));
+            BackendEvent::ContentsChanged { slot, added }
+        }
+        ffi::event::TRANSFER_PROGRESS if code >= 100 => {
+            BackendEvent::DownloadFinished { filename: detail }
+        }
+        ffi::event::TRANSFER_PROGRESS => BackendEvent::DownloadProgress {
+            filename: detail,
+            percent: code.max(0) as u32,
+        },
         ffi::event::WARNING => BackendEvent::Log(format!("camera warning 0x{code:08X}")),
         ffi::event::ERROR => BackendEvent::Error(format!("camera error 0x{code:08X}")),
         other => BackendEvent::Log(format!("unknown shim event {other}")),
@@ -311,9 +369,20 @@ mod tests {
 
     #[test]
     fn commands_without_a_session_are_refused() {
+        // The shim is loaded when a session starts, so with none loaded every
+        // camera command has nowhere to go. Only runs while no other test in this
+        // binary has loaded a shim.
+        if ffi::loaded().is_some() {
+            return;
+        }
+
         let mut backend = SdkBackend::new();
         assert!(matches!(
             backend.shutter(ButtonState::FullPress),
+            Err(TetherError::NotConnected)
+        ));
+        assert!(matches!(
+            backend.list_contents(),
             Err(TetherError::NotConnected)
         ));
         assert!(matches!(
@@ -325,7 +394,7 @@ mod tests {
                 },
                 std::path::Path::new("x.ARW")
             ),
-            Err(TetherError::Unimplemented(_))
+            Err(TetherError::NotConnected)
         ));
     }
 
@@ -347,6 +416,19 @@ mod tests {
                 );
             }
             other => panic!("expected a setup error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn listing_without_a_session_is_refused() {
+        let backend = SdkBackend::new();
+        // Nothing is connected, so there is no shim to ask. On a machine with a
+        // loaded shim this would instead return whatever the camera reports.
+        if ffi::loaded().is_none() {
+            assert!(matches!(
+                backend.list_contents(),
+                Err(TetherError::NotConnected)
+            ));
         }
     }
 

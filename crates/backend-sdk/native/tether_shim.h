@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 1
+#define TETHER_SHIM_ABI_VERSION 2
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -51,8 +51,24 @@ enum TetherEvent {
     TETHER_EV_POST_VIEW = 6,
     TETHER_EV_OPERATION_COMPLETE = 7,
     TETHER_EV_WARNING = 8,
-    TETHER_EV_ERROR = 9
+    TETHER_EV_ERROR = 9,
+    /* A deal of new content appeared on the card. `code` is the slot, `detail` the
+       number added. RemoteTransfer mode builds the contents list itself and tells
+       us when it changes. */
+    TETHER_EV_CONTENTS_CHANGED = 10,
+    /* `code` is the percentage transferred, `detail` the file name. */
+    TETHER_EV_TRANSFER_PROGRESS = 11
 };
+
+/*
+ * What the SDK is asked to do with the camera. RemoteTransfer does remote control
+ * *and* file transfer at once, which is what a tethering app wants: no
+ * disconnect/reconnect to fetch a photograph. ContentsTransfer is the older,
+ * faster-for-bulk mode that takes the camera away from remote control.
+ */
+#define TETHER_MODE_REMOTE 0
+#define TETHER_MODE_CONTENTS_TRANSFER 1
+#define TETHER_MODE_REMOTE_TRANSFER 2
 
 /*
  * Called from SDK-owned threads. It must not block, and it must never unwind
@@ -75,9 +91,9 @@ TETHER_EXPORT void tether_release(void);
 TETHER_EXPORT int32_t tether_enum_cameras(char* buf, int32_t len,
                                           int32_t timeout_sec);
 
-/* Connect to one camera from the last enumeration. */
+/* Connect to one camera from the last enumeration, in the given mode. */
 TETHER_EXPORT int32_t tether_connect(int32_t index, tether_event_cb cb,
-                                     void* user);
+                                     void* user, int32_t mode);
 TETHER_EXPORT int32_t tether_disconnect(void);
 
 /* JSON object describing the connected camera. */
@@ -85,6 +101,24 @@ TETHER_EXPORT int32_t tether_device_info(char* buf, int32_t len);
 
 /* JSON array of every device property the camera reports. */
 TETHER_EXPORT int32_t tether_properties(char* buf, int32_t len);
+
+/*
+ * Fill `buf` with a JSON array of everything on the camera's cards:
+ *   [{"slot":1,"content_id":12,"file_id":1,"name":"DSC01234.ARW","size":34567890}]
+ *
+ * Only meaningful in RemoteTransfer mode, where the SDK keeps the list up to date
+ * and tells us through TETHER_EV_CONTENTS_CHANGED when it grows.
+ */
+TETHER_EXPORT int32_t tether_contents_json(char* buf, int32_t len);
+
+/*
+ * Start copying one item to `dir`/`name`. Asynchronous: progress and completion
+ * arrive as TETHER_EV_TRANSFER_PROGRESS events, because a 33 MP RAW over USB is
+ * not something to block a thread on.
+ */
+TETHER_EXPORT int32_t tether_pull_content(uint32_t slot, uint32_t content_id,
+                                          uint32_t file_id, const char* dir,
+                                          const char* name);
 
 /*
  * Size of one live-view image. Call before tether_live_view so the caller can

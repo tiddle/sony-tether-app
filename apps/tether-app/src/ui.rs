@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -91,6 +93,16 @@ pub struct TetherApp {
     config_path: PathBuf,
     settings_dirty: bool,
 
+    /// Fetch every new photograph as soon as the camera reports it.
+    auto_download: bool,
+    /// Content ids we have seen, so the same item is not fetched twice. The camera
+    /// does not promise an order, so "new" is decided by comparison, not position.
+    seen_contents: HashSet<u64>,
+    /// Copies started but not finished: content id to where it is going.
+    in_flight: HashMap<u64, PathBuf>,
+    /// The copy being reported on, for the progress line.
+    transfer: Option<(String, u32)>,
+
     last_frame: Option<FrameRef>,
     captures: Vec<CaptureRow>,
     view: View,
@@ -148,6 +160,10 @@ impl TetherApp {
             config,
             config_path,
             settings_dirty: false,
+            auto_download: true,
+            seen_contents: HashSet::new(),
+            in_flight: HashMap::new(),
+            transfer: None,
             last_frame: None,
             captures: Vec::new(),
             view,
@@ -217,6 +233,58 @@ impl TetherApp {
             self.config.accept_notices();
             self.save_settings();
             self.push_log("first-run notices accepted".to_owned());
+        }
+    }
+
+    /// Ask the camera what is on its cards and fetch anything new.
+    ///
+    /// Called when the camera reports a change rather than on a timer: the SDK
+    /// maintains the list and is told by the camera when it grows.
+    fn refresh_contents(&mut self) {
+        let contents = match self.backend.list_contents() {
+            Ok(contents) => contents,
+            Err(err) => {
+                self.push_log(format!("cannot list what is on the card: {err}"));
+                return;
+            }
+        };
+
+        let mut new_items = 0;
+        for image in contents {
+            if !self.seen_contents.insert(image.handle) {
+                continue;
+            }
+            new_items += 1;
+
+            if self.auto_download {
+                self.start_download(image);
+            } else {
+                self.captures.push(CaptureRow { image, saved: None });
+            }
+        }
+
+        if new_items > 0 {
+            self.push_log(format!("the card has {new_items} new item(s)"));
+        }
+    }
+
+    /// Start fetching one item into the session folder, under the camera's name.
+    fn start_download(&mut self, image: CapturedImage) {
+        if let Err(err) = self.session.ensure_root() {
+            self.push_log(format!(
+                "cannot create {}: {err}",
+                self.session.root().display()
+            ));
+            return;
+        }
+
+        let path = camera_core::session::unique_path(self.session.root(), &image.filename_hint);
+        match self.backend.download(&image, &path) {
+            Ok(()) => {
+                self.in_flight.insert(image.handle, path);
+                self.captures.push(CaptureRow { image, saved: None });
+            }
+            Err(err) => self.push_log(format!("cannot fetch {}: {err}", image.filename_hint)),
         }
     }
 
@@ -349,11 +417,58 @@ impl TetherApp {
                     ));
                     self.captures.push(CaptureRow { image, saved: None });
                 }
-                BackendEvent::DownloadProgress {
-                    received, total, ..
-                } => {
-                    if total > 0 && received >= total {
-                        self.push_log(format!("download complete ({total} bytes)"));
+                BackendEvent::ContentsChanged { slot, added } => {
+                    self.push_log(format!("camera reports {added} new item(s) in slot {slot}"));
+                    self.refresh_contents();
+                }
+                BackendEvent::DownloadProgress { filename, percent } => {
+                    // Only worth a line every tenth of the way, or the log becomes
+                    // a progress bar and nothing else.
+                    let report = percent % 10 == 0
+                        && self
+                            .transfer
+                            .as_ref()
+                            .is_none_or(|(_, last)| *last != percent);
+                    self.transfer = Some((filename, percent));
+                    if report {
+                        self.push_log(format!(
+                            "fetching {} at {percent}%",
+                            self.transfer
+                                .as_ref()
+                                .map(|(name, _)| name.as_str())
+                                .unwrap_or("")
+                        ));
+                    }
+                }
+                BackendEvent::DownloadFinished { filename } => {
+                    self.transfer = None;
+                    let finished = self
+                        .in_flight
+                        .iter()
+                        .find(|(_, path)| {
+                            path.file_name()
+                                .map(|name| name.to_string_lossy() == *filename)
+                                .unwrap_or(false)
+                        })
+                        .map(|(handle, path)| (*handle, path.clone()));
+
+                    match finished {
+                        Some((handle, path)) => {
+                            self.in_flight.remove(&handle);
+                            if let Some(row) = self
+                                .captures
+                                .iter_mut()
+                                .find(|row| row.image.handle == handle)
+                            {
+                                row.saved = Some(path.clone());
+                            }
+                            self.push_log(format!("saved {}", path.display()));
+                            self.photo.show(Some(path));
+                            self.view = View::Review;
+                        }
+                        None => {
+                            self.push_log(format!("{filename} finished, but we did not ask for it"))
+                        }
                     }
                 }
                 BackendEvent::Log(line) => self.push_log(line),
@@ -450,6 +565,14 @@ impl TetherApp {
         ui.label(
             egui::RichText::new(format!("files land in {}", self.session.root().display())).weak(),
         );
+
+        ui.checkbox(
+            &mut self.auto_download,
+            "Fetch each photograph as it is taken",
+        );
+        if let Some((name, percent)) = &self.transfer {
+            ui.label(format!("fetching {name}: {percent}%"));
+        }
 
         ui.horizontal(|ui| {
             if ui
