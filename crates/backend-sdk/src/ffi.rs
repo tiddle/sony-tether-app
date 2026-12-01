@@ -20,13 +20,16 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 2;
+pub const ABI_VERSION: i32 = 3;
 
 /// Largest manifest of cameras we will read. Far more than a tether rig needs.
 const ENUM_BUFFER: usize = 16 * 1024;
 /// A connected A7 IV reports a few hundred properties.
 const PROPERTY_BUFFER: usize = 512 * 1024;
 const INFO_BUFFER: usize = 4 * 1024;
+/// A post-view image is the camera's own preview of the shot just taken: a few
+/// megabytes at most, and refusing anything larger beats allocating without limit.
+const MAX_POST_VIEW_BYTES: usize = 48 * 1024 * 1024;
 /// A card can hold thousands of images; each entry is about a hundred bytes.
 const CONTENT_BUFFER: usize = 4 * 1024 * 1024;
 
@@ -46,6 +49,7 @@ type FocusLockFn = unsafe extern "C" fn(c_int) -> c_int;
 type ShutterFn = unsafe extern "C" fn() -> c_int;
 type ContentsFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
 type PullFn = unsafe extern "C" fn(u32, u32, u32, *const c_char, *const c_char) -> c_int;
+type PostViewFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_int) -> c_int;
 type LastErrorFn = unsafe extern "C" fn() -> *const c_char;
 
 /// The signature the shim calls back on. `detail` is a UTF-8 C string that is
@@ -257,6 +261,7 @@ pub struct Shim {
     properties: PropertiesFn,
     contents: ContentsFn,
     pull_content: PullFn,
+    post_view: PostViewFn,
     live_view_info: LiveViewInfoFn,
     live_view: LiveViewFn,
     focus_lock: FocusLockFn,
@@ -337,6 +342,7 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
         properties: fetch(&library, b"tether_properties\0")?,
         contents: fetch(&library, b"tether_contents_json\0")?,
         pull_content: fetch(&library, b"tether_pull_content\0")?,
+        post_view: fetch(&library, b"tether_post_view\0")?,
         live_view_info: fetch(&library, b"tether_live_view_info\0")?,
         live_view: fetch(&library, b"tether_live_view\0")?,
         focus_lock: fetch(&library, b"tether_focus_lock\0")?,
@@ -556,6 +562,27 @@ impl Shim {
             return Err(self.error("tether_properties"));
         }
         Ok(buffer_to_string(&buffer, written as usize))
+    }
+
+    /// The picture of the shot just taken, which the camera holds until the next one.
+    ///
+    /// `size_hint` comes from the callback that announced it; a generous buffer costs
+    /// nothing and avoids a second round trip.
+    pub fn post_view(&self, size_hint: u64) -> Result<Vec<u8>> {
+        // A generous buffer costs nothing here: the camera holds the picture already,
+        // so this is one copy rather than a round trip.
+        let wanted = (size_hint.max(1024 * 1024) as usize).min(MAX_POST_VIEW_BYTES);
+        let mut buffer = vec![0u8; wanted];
+        let mut written = 0 as c_int;
+
+        let code = unsafe { (self.post_view)(buffer.as_mut_ptr(), wanted as c_int, &mut written) };
+        if code != OK {
+            return Err(self.error("tether_post_view"));
+        }
+
+        let size = (written.max(0) as usize).min(buffer.len());
+        buffer.truncate(size);
+        Ok(buffer)
     }
 
     /// Everything on the camera's cards.

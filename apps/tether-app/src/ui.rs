@@ -7,10 +7,11 @@ use std::time::Duration;
 use backend_sdk::{SdkBackend, sdk_status};
 use camera_core::{
     AppConfig, BackendEvent, ButtonState, CameraBackend, CameraCapabilities, CameraInfo,
-    CapturedImage, FeatureSupport, FrameRef, Session,
+    CapturedImage, FeatureSupport, Session,
 };
 use eframe::egui;
 
+use crate::live::LiveView;
 use crate::review::PhotoView;
 
 /*
@@ -38,8 +39,9 @@ const NOTICES: &[(&str, &str)] = &[
     ),
 ];
 
-const LOG_LINES_SHOWN: usize = 8;
-const LOG_LINES_KEPT: usize = 200;
+/// How many lines the window keeps. Generous: a log is cheap, and the interesting part
+/// is usually the part that has just scrolled past.
+const LOG_LINES_KEPT: usize = 2000;
 
 /// Where the app thinks the connection stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,7 +114,7 @@ pub struct TetherApp {
     /// The copy being reported on, for the progress line.
     transfer: Option<(String, u32)>,
 
-    last_frame: Option<FrameRef>,
+    live: LiveView,
     captures: Vec<CaptureRow>,
     view: View,
     photo: PhotoView,
@@ -178,7 +180,7 @@ impl TetherApp {
             seen_contents: HashSet::new(),
             in_flight: HashMap::new(),
             transfer: None,
-            last_frame: None,
+            live: LiveView::new(),
             captures: Vec::new(),
             view,
             photo,
@@ -490,7 +492,7 @@ impl TetherApp {
         }
         self.status = Status::Disconnected;
         self.info = None;
-        self.last_frame = None;
+        self.live.clear();
     }
 
     fn shutter(&mut self, state: ButtonState) {
@@ -584,13 +586,47 @@ impl TetherApp {
                             .to_owned(),
                     );
                     self.info = None;
-                    self.last_frame = None;
+                    self.live.clear();
                     self.in_flight.clear();
                     self.transfer = None;
                     self.status = Status::Disconnected;
                     self.connecting_since = None;
                 }
-                BackendEvent::Frame(frame) => self.last_frame = Some(frame),
+                BackendEvent::Frame(frame) => self.live.receive(frame),
+                BackendEvent::PostView { filename, size } => {
+                    /*
+                     * The camera has its own rendering of the shot ready. Fetching it
+                     * takes a moment and is an SDK call, so it happens on its own
+                     * thread and comes back as PostViewImage — never on this one.
+                     */
+                    self.push_log(format!(
+                        "the camera has a preview of {filename} ({size} bytes); fetching it"
+                    ));
+                    let sender = self.events_tx.clone();
+                    std::thread::spawn(move || match backend_sdk::fetch_post_view(size) {
+                        Ok(jpeg) => {
+                            let _ = sender.send(BackendEvent::PostViewImage(jpeg));
+                        }
+                        Err(err) => {
+                            let _ = sender.send(BackendEvent::Log(format!(
+                                "could not fetch the camera's preview: {err}"
+                            )));
+                        }
+                    });
+                }
+                BackendEvent::PostViewImage(jpeg) => {
+                    self.push_log(format!(
+                        "showing the camera's preview, {} bytes",
+                        jpeg.len()
+                    ));
+                    let label = self
+                        .info
+                        .as_ref()
+                        .map(|info| format!("{} — just taken", info.model))
+                        .unwrap_or_else(|| "just taken".to_owned());
+                    self.photo.show_bytes(label, jpeg);
+                    self.view = View::Review;
+                }
                 BackendEvent::Captured(image) => {
                     self.push_log(format!(
                         "captured {} ({} bytes)",
@@ -879,38 +915,9 @@ impl TetherApp {
     }
 
     fn live_view(&mut self, ui: &mut egui::Ui) {
-        let size = ui.available_size();
-        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 4.0, egui::Color32::from_gray(20));
-
-        let centre = rect.center();
-        match &self.last_frame {
-            Some(frame) => {
-                // M2 draws the decoded frame here. Until then we report what arrived.
-                painter.text(
-                    centre,
-                    egui::Align2::CENTER_CENTER,
-                    format!(
-                        "frame {}x{}, {} bytes\n(decoding lands in M2)",
-                        frame.width,
-                        frame.height,
-                        frame.jpeg.len()
-                    ),
-                    egui::FontId::proportional(15.0),
-                    egui::Color32::LIGHT_GRAY,
-                );
-            }
-            None => {
-                painter.text(
-                    centre,
-                    egui::Align2::CENTER_CENTER,
-                    "no live view",
-                    egui::FontId::proportional(18.0),
-                    egui::Color32::DARK_GRAY,
-                );
-            }
-        }
+        // The picture itself lives in `LiveView`, which decodes at most one frame per
+        // repaint and keeps only the newest.
+        self.live.ui(ui);
     }
 
     fn shutter_bar(&mut self, ui: &mut egui::Ui) {
@@ -1006,10 +1013,44 @@ impl TetherApp {
         }
     }
 
-    fn log_bar(&self, ui: &mut egui::Ui) {
-        for line in self.log.iter().rev().take(LOG_LINES_SHOWN) {
-            ui.label(egui::RichText::new(line).monospace().weak());
-        }
+    /// The log, scrollable and copyable.
+    ///
+    /// It used to show the last eight lines and nothing else, which is no use when
+    /// something has gone wrong: the cause has usually scrolled off, and the whole
+    /// point of the log is to be sent to somebody who cannot see the machine.
+    fn log_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Log").strong());
+
+            if ui
+                .add_enabled(!self.log.is_empty(), egui::Button::new("Copy all"))
+                .on_hover_text("Copies every line, for sending in a bug report")
+                .clicked()
+            {
+                ui.ctx().copy_text(self.log.join("\n"));
+            }
+
+            if ui
+                .add_enabled(!self.log.is_empty(), egui::Button::new("Clear"))
+                .clicked()
+            {
+                self.log.clear();
+            }
+
+            ui.label(
+                egui::RichText::new(format!("{} line(s), newest at the bottom", self.log.len()))
+                    .weak(),
+            );
+        });
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for line in &self.log {
+                    ui.label(egui::RichText::new(line).monospace().weak());
+                }
+            });
     }
 }
 
@@ -1018,7 +1059,10 @@ impl eframe::App for TetherApp {
         self.drain_events();
 
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("log").show(ui, |ui| self.log_bar(ui));
+        egui::Panel::bottom("log")
+            .resizable(true)
+            .default_size(220.0)
+            .show(ui, |ui| self.log_bar(ui));
         egui::Panel::right("side")
             .default_size(300.0)
             .show(ui, |ui| self.side_panel(ui));

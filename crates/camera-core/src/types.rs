@@ -101,6 +101,16 @@ pub enum BackendEvent {
     DownloadFinished {
         filename: String,
     },
+    /// The camera has a picture ready of the shot just taken, and how big it is.
+    ///
+    /// This is the camera's own rendering, available immediately — the reason a
+    /// photograph can appear on screen without waiting for a 33 MP file to cross USB.
+    PostView {
+        filename: String,
+        size: u64,
+    },
+    /// That picture, fetched. A JPEG, ready to show.
+    PostViewImage(Vec<u8>),
     Log(String),
     Error(String),
 }

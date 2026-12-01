@@ -92,6 +92,20 @@ pub fn sdk_status() -> std::result::Result<loader::SdkLocation, loader::SdkLoadE
     loader::SdkLocation::discover()
 }
 
+/// Fetch the picture of the shot just taken.
+///
+/// A free function rather than a method, because the app calls it from a short-lived
+/// thread: it is an SDK call, and SDK calls can block. The shim is process-wide, so
+/// nothing needs the backend object to reach it.
+pub fn fetch_post_view(size_hint: u64) -> Result<Vec<u8>> {
+    if !session_alive() {
+        return Err(TetherError::NotConnected);
+    }
+    ffi::loaded()
+        .ok_or(TetherError::NotConnected)?
+        .post_view(size_hint)
+}
+
 /// The shim file this build expects, for messages and tests.
 pub fn shim_file_name() -> &'static str {
     ffi::shim_file_name()
@@ -458,7 +472,14 @@ fn forward_event(event: i32, code: i32, detail: String) {
         ffi::event::CONTENTS_TRANSFER => {
             BackendEvent::Log(format!("new image on the card: {detail}"))
         }
-        ffi::event::POST_VIEW => BackendEvent::Log(format!("camera post-view: {detail}")),
+        ffi::event::POST_VIEW => {
+            // "file name|size", as the shim formats it.
+            let (filename, size) = detail
+                .rsplit_once('|')
+                .map(|(name, size)| (name.to_owned(), size.parse::<u64>().unwrap_or(0)))
+                .unwrap_or((detail, 0));
+            BackendEvent::PostView { filename, size }
+        }
         ffi::event::OPERATION_COMPLETE => {
             BackendEvent::Log(format!("operation 0x{code:08X} finished"))
         }

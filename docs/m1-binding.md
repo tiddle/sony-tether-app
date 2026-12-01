@@ -318,6 +318,33 @@ The app also says which step it reached: looking for cameras, connecting in whic
 mode, connected. A report that stops mid-sequence is then diagnostic rather than
 merely bad news.
 
+### Connecting is a request, not an event
+
+The third run connected, reported `ILCE-7M4` correctly, and then every single call
+failed with `CrError_Api_InvalidCalled` (0x00008402) — properties, the shutter, focus
+lock, live view and the contents list, all of them at once.
+
+`SCRSDK::Connect` returning zero means the SDK accepted the request. The session is not
+usable until the SDK calls `OnConnected`. Sony's own sample waits for that callback;
+we were using the device the instant `Connect` returned, which is why everything looked
+broken at once. The shim now waits for `OnConnected`, with a ten second timeout, and
+also watches `OnDisconnected` so a camera that refuses does not cost the full wait.
+
+Worth remembering: an API that returns success, followed by every subsequent call
+failing, is an incomplete handshake rather than a broken device.
+
+### Showing what the camera sends
+
+Live view frames were arriving from the very first attempt and being thrown away: the
+window drew a placeholder reporting the frame size and never decoded the picture. It
+now decodes at most one frame per repaint and keeps only the newest, so a slow machine
+drops frames instead of falling further behind.
+
+The camera also offers its own rendering of the shot just taken:
+`OnNotifyPostViewImage` announces it and `PullPostViewImage` fetches it. That is what
+makes a photograph appear on screen a moment after the shutter, rather than after a
+33 MP file has crossed the cable.
+
 ### What the first camera attempt taught us
 
 The camera was found and connected on the first try with the flat layout. Three things

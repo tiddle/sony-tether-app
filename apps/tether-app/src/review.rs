@@ -11,6 +11,9 @@ use eframe::egui;
 pub struct PhotoView {
     /// What the caller wants shown. `None` means nothing yet.
     requested: Option<PathBuf>,
+    /// A picture we already hold the bytes of — the camera's own post-view of the shot
+    /// just taken, which arrives before the file does.
+    in_memory: Option<(String, Vec<u8>)>,
     /// What has actually been decoded, so a change can be detected.
     loaded: Option<PathBuf>,
     texture: Option<egui::TextureHandle>,
@@ -32,6 +35,7 @@ impl PhotoView {
     pub fn new() -> Self {
         Self {
             requested: None,
+            in_memory: None,
             loaded: None,
             texture: None,
             pixels: egui::Vec2::ZERO,
@@ -40,8 +44,23 @@ impl PhotoView {
         }
     }
 
+    /// Show a picture we already have the bytes of.
+    ///
+    /// Used for the post-view image: the camera hands over its own rendering of the
+    /// shot just taken, seconds before the file could possibly be transferred.
+    pub fn show_bytes(&mut self, label: impl Into<String>, jpeg: Vec<u8>) {
+        self.in_memory = Some((label.into(), jpeg));
+        self.requested = None;
+        self.loaded = None;
+        self.texture = None;
+        self.pixels = egui::Vec2::ZERO;
+        self.caption.clear();
+        self.reason.clear();
+    }
+
     /// Ask for a file, or for nothing. Cheap: the work happens in `ui`.
     pub fn show(&mut self, path: Option<PathBuf>) {
+        self.in_memory = None;
         if path != self.requested {
             self.requested = path;
             self.loaded = None;
@@ -57,6 +76,11 @@ impl PhotoView {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        if let Some((label, jpeg)) = self.in_memory.clone() {
+            self.show_in_memory(ui, &label, &jpeg);
+            return;
+        }
+
         let Some(path) = self.requested.clone() else {
             ui.centered_and_justified(|ui| {
                 ui.label(egui::RichText::new("nothing captured yet").weak());
@@ -68,6 +92,11 @@ impl PhotoView {
             self.load(ui.ctx(), &path);
         }
 
+        self.draw(ui);
+    }
+
+    /// The caption and the picture, shared by both ways of getting here.
+    fn draw(&mut self, ui: &mut egui::Ui) {
         if !self.caption.is_empty() {
             ui.label(egui::RichText::new(&self.caption).weak());
         }
@@ -96,6 +125,46 @@ impl PhotoView {
                 )));
             },
         );
+    }
+
+    /// Decode and draw bytes we were handed, rather than a file on disk.
+    fn show_in_memory(&mut self, ui: &mut egui::Ui, label: &str, jpeg: &[u8]) {
+        let identity = jpeg.as_ptr() as usize;
+        let already = self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.as_os_str() == format!("memory:{identity}").as_str());
+
+        if !already {
+            self.loaded = Some(PathBuf::from(format!("memory:{identity}")));
+            self.texture = None;
+            self.reason.clear();
+
+            match image::load_from_memory(jpeg) {
+                Ok(decoded) => {
+                    let rgba = decoded.to_rgba8();
+                    let (width, height) = rgba.dimensions();
+                    self.pixels = egui::vec2(width as f32, height as f32);
+                    let pixels = egui::ColorImage::from_rgba_unmultiplied(
+                        [width as usize, height as usize],
+                        rgba.as_raw(),
+                    );
+                    self.texture = Some(ui.ctx().load_texture(
+                        format!("post-view-{identity}"),
+                        pixels,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                    self.caption =
+                        format!("{label}  {width} x {height}  (the camera's own preview)");
+                }
+                Err(err) => {
+                    self.caption = label.to_owned();
+                    self.reason = format!("cannot decode the camera's preview: {err}");
+                }
+            }
+        }
+
+        self.draw(ui);
     }
 
     fn load(&mut self, ctx: &egui::Context, path: &Path) {

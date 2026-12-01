@@ -15,6 +15,7 @@
 #include "tether_shim.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -203,6 +204,22 @@ struct State {
 State g_state;
 std::mutex g_mutex;
 
+/*
+ * Connecting is a request, not an event.
+ *
+ * `SCRSDK::Connect` returning zero means the SDK accepted the request; the session is
+ * not usable until the SDK calls `OnConnected`. Every call in between comes back as
+ * `CrError_Api_InvalidCalled` (0x00008402) — properties, the shutter, live view and
+ * the contents list all at once, which is exactly what it looked like.
+ *
+ * Sony's own sample waits for that callback, and so do we. The disconnect callback is
+ * signalled too, so a camera that refuses does not cost the full timeout.
+ */
+std::mutex g_signal_mutex;
+std::condition_variable g_signal;
+bool g_signalled_connected = false;
+bool g_signalled_disconnected = false;
+
 int32_t fail(int32_t code, const std::string& message) {
     g_state.last_error = message;
     return code;
@@ -216,6 +233,10 @@ int32_t fail(int32_t code, const std::string& message) {
  * CrError_Adaptor_Create, CrError.h.
  */
 constexpr SCRSDK::CrError kErrorAdaptorCreate = 0x8703;
+
+/// How long a connection may take to become ready. Sony's sample allows three seconds;
+/// a camera waking up can take longer, and waiting is cheaper than failing.
+constexpr int kConnectTimeoutSeconds = 10;
 
 /*
  * Name a few SDK error codes, because "0x00008201" tells a reader nothing and the
@@ -298,10 +319,22 @@ namespace {
 class ShimCallback : public SCRSDK::IDeviceCallback {
 public:
     void OnConnected(SCRSDK::DeviceConnectionVersioin) override {
+        {
+            std::lock_guard<std::mutex> signal_lock(g_signal_mutex);
+            g_signalled_connected = true;
+        }
+        g_signal.notify_all();
         emit(TETHER_EV_CONNECTED, 0, "");
     }
 
     void OnDisconnected(CrInt32u error) override {
+        // Told apart from a connection, so waiting for one does not also succeed on
+        // the other.
+        {
+            std::lock_guard<std::mutex> signal_lock(g_signal_mutex);
+            g_signalled_disconnected = true;
+        }
+        g_signal.notify_all();
         emit(TETHER_EV_DISCONNECTED, static_cast<int32_t>(error), "");
     }
 
@@ -520,9 +553,14 @@ int32_t tether_enum_cameras(char* buf, int32_t len, int32_t timeout_sec) {
     return write_out(buf, len, json);
 }
 
+/*
+ * See the note on `g_signal` above: this waits for the SDK to say the session is up,
+ * because nothing works until it does.
+ */
 int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
                        int32_t mode) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
 
     if (!g_state.initialised) {
         return fail(TETHER_ERR_NOT_INITIALISED, "call tether_init first");
@@ -555,6 +593,12 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
     g_state.user = user;
     g_state.callback = new ShimCallback();
 
+    {
+        std::lock_guard<std::mutex> signal_lock(g_signal_mutex);
+        g_signalled_connected = false;
+        g_signalled_disconnected = false;
+    }
+
     /*
      * RemoteTransfer, by default: the camera stays under remote control while its
      * card can be read, so taking a photograph and fetching it do not need a
@@ -577,7 +621,31 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
         g_state.user = nullptr;
         return fail_sdk("Connect", error);
     }
+    }  // the mutex is released here: the wait below must not hold it, or the SDK's
+       // callback thread could never take it to tell us the session is up.
 
+    {
+        std::unique_lock<std::mutex> signal_lock(g_signal_mutex);
+        const bool ready = g_signal.wait_for(
+            signal_lock, std::chrono::seconds(kConnectTimeoutSeconds), [] {
+                return g_signalled_connected || g_signalled_disconnected;
+            });
+
+        if (!ready) {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            return fail(
+                TETHER_ERR_SDK,
+                "the camera accepted the connection but never reported itself ready \
+                 within 10 seconds");
+        }
+        if (!g_signalled_connected) {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            return fail(TETHER_ERR_SDK,
+                        "the camera disconnected instead of becoming ready");
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(g_mutex);
     g_state.connected = true;
 
     /*
@@ -596,8 +664,9 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
 
     /* Cache the live-view geometry so the caller can size one buffer up front. */
     SCRSDK::CrImageInfo image_info;
-    error = SCRSDK::GetLiveViewImageInfo(g_state.handle, &image_info);
-    if (error == 0) {
+    SCRSDK::CrError geometry_error =
+        SCRSDK::GetLiveViewImageInfo(g_state.handle, &image_info);
+    if (geometry_error == 0) {
         g_state.lv_width = static_cast<int32_t>(image_info.GetWidth());
         g_state.lv_height = static_cast<int32_t>(image_info.GetHeight());
         g_state.lv_buffer = static_cast<int32_t>(image_info.GetBufferSize());
@@ -807,6 +876,31 @@ int32_t tether_shutter(void) {
     if (error != 0) {
         return fail_sdk("SendCommand(Release, Up)", error);
     }
+    return TETHER_OK;
+}
+
+int32_t tether_post_view(uint8_t* buf, int32_t len, int32_t* out_size) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+
+    if (!g_state.connected) {
+        return fail(TETHER_ERR_NOT_CONNECTED, "no camera is connected");
+    }
+    if (buf == nullptr || len <= 0 || out_size == nullptr) {
+        return fail(TETHER_ERR_BAD_ARGUMENT, "no buffer for the post-view image");
+    }
+
+    /*
+     * Sony's callback says how big the picture is; the caller sizes the buffer from
+     * that. Nothing is stored here: the camera holds the image until the next shot.
+     */
+    SCRSDK::CrError error = SCRSDK::PullPostViewImage(
+        g_state.handle, reinterpret_cast<CrInt8u*>(buf),
+        static_cast<CrInt32u>(len));
+    if (error != 0) {
+        return fail_sdk("PullPostViewImage", error);
+    }
+
+    *out_size = len;
     return TETHER_OK;
 }
 

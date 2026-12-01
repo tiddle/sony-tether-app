@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 2
+#define TETHER_SHIM_ABI_VERSION 3
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -110,6 +110,15 @@ TETHER_EXPORT int32_t tether_properties(char* buf, int32_t len);
  * and tells us through TETHER_EV_CONTENTS_CHANGED when it grows.
  */
 TETHER_EXPORT int32_t tether_contents_json(char* buf, int32_t len);
+
+/*
+ * Copy the picture the camera just took into `buf`.
+ *
+ * The camera announces it through TETHER_EV_POST_VIEW with the size; this is how the
+ * app shows a shot immediately, without waiting for a 33 MP file to come across.
+ */
+TETHER_EXPORT int32_t tether_post_view(uint8_t* buf, int32_t len,
+                                       int32_t* out_size);
 
 /*
  * Start copying one item to `dir`/`name`. Asynchronous: progress and completion
