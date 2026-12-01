@@ -99,6 +99,26 @@ pub fn sdk_status() -> std::result::Result<loader::SdkLocation, loader::SdkLoadE
     loader::SdkLocation::discover()
 }
 
+/// Let go of the camera, for good.
+///
+/// Calling this is not politeness: the SDK claims the USB device, and a process that
+/// exits without releasing it leaves the camera unusable to everything else until the
+/// machine is restarted. Closing the window is the normal way to stop the app, so the
+/// window closing has to be the thing that releases it.
+pub fn shutdown() {
+    end_session();
+    stop_live_view();
+
+    if let Some(shim) = ffi::loaded() {
+        let _ = shim.disconnect();
+        shim.release();
+    }
+
+    if let Ok(mut slot) = EVENTS.lock() {
+        *slot = None;
+    }
+}
+
 /// Fetch the picture of the shot just taken.
 ///
 /// A free function rather than a method, because the app calls it from a short-lived
@@ -200,7 +220,25 @@ fn spawn_live_view(
                             buffer = vec![0u8; size as usize];
                             failures = 0;
                         }
-                        Ok((_, _, _)) => {}
+                        Ok((_, _, size)) => {
+                            /*
+                             * The camera answered, and said it has no picture ready. That
+                             * is not an error, and calling `live_view` with a zero-length
+                             * buffer to prove it produced "bad live-view buffer" sixty
+                             * times a minute — a message about our own mistake dressed
+                             * up as a camera fault.
+                             */
+                            if !said_why {
+                                said_why = true;
+                                let _ = events.send(BackendEvent::Log(format!(
+                                    "the camera has no live-view picture ready (a {size} byte \
+                                     buffer), and says live view is {}; still asking",
+                                    shim.live_view_status()
+                                )));
+                            }
+                            thread::sleep(Duration::from_millis(500));
+                            continue;
+                        }
                         Err(err) => {
                             if !said_why {
                                 said_why = true;

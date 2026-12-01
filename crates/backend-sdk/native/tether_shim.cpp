@@ -791,6 +791,28 @@ int32_t tether_properties(char* buf, int32_t len) {
     return write_out(buf, len, json);
 }
 
+int32_t tether_live_view_status(void) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+
+    if (!g_state.connected) {
+        return fail(TETHER_ERR_NOT_CONNECTED, "no camera is connected");
+    }
+
+    CrInt32u code = SCRSDK::CrDeviceProperty_LiveViewStatus;
+    SCRSDK::CrDeviceProperty* properties = nullptr;
+    CrInt32 count = 0;
+
+    SCRSDK::CrError error =
+        SCRSDK::GetSelectDeviceProperties(g_state.handle, 1, &code, &properties, &count);
+    if (error != 0 || properties == nullptr || count < 1) {
+        return fail_sdk("GetSelectDeviceProperties(LiveViewStatus)", error);
+    }
+
+    const CrInt64u value = properties[0].GetCurrentValue();
+    SCRSDK::ReleaseDeviceProperties(g_state.handle, properties);
+    return static_cast<int32_t>(value);
+}
+
 int32_t tether_live_view_info(int32_t* width, int32_t* height,
                               int32_t* buffer_size) {
     std::lock_guard<std::mutex> lock(g_mutex);

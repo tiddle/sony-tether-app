@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 4
+#define TETHER_SHIM_ABI_VERSION 5
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -135,6 +135,15 @@ TETHER_EXPORT int32_t tether_post_view(uint8_t* buf, int32_t len,
 TETHER_EXPORT int32_t tether_pull_content(uint32_t slot, uint32_t content_id,
                                           uint32_t file_id, const char* dir,
                                           const char* name);
+
+/*
+ * What the camera says about live view: 0 not supported, 1 supported but disabled,
+ * 2 enabled, negative when it will not say.
+ *
+ * A zero-sized buffer means different things depending on this, and the difference
+ * decides what the photographer does about it.
+ */
+TETHER_EXPORT int32_t tether_live_view_status(void);
 
 /*
  * Size of one live-view image. Call before tether_live_view so the caller can

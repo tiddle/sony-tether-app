@@ -49,9 +49,21 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let outcome = eframe::run_native(
         "sony-tether",
         options,
         Box::new(|_cc| Ok(Box::new(ui::TetherApp::new()))),
-    )
+    );
+
+    /*
+     * Let go of the camera before the process disappears.
+     *
+     * The SDK claims the USB device, and exiting without releasing it leaves the camera
+     * unusable to anything else — including a second run of this app — until the
+     * machine is restarted. Closing the window is how the app normally stops, so this
+     * is the line that has to run.
+     */
+    backend_sdk::shutdown();
+
+    outcome
 }

@@ -20,7 +20,7 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 4;
+pub const ABI_VERSION: i32 = 5;
 
 /// Largest manifest of cameras we will read. Far more than a tether rig needs.
 const ENUM_BUFFER: usize = 16 * 1024;
@@ -50,6 +50,7 @@ type ShutterFn = unsafe extern "C" fn() -> c_int;
 type ContentsFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
 type PullFn = unsafe extern "C" fn(u32, u32, u32, *const c_char, *const c_char) -> c_int;
 type PostViewFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_int) -> c_int;
+type LiveViewStatusFn = unsafe extern "C" fn() -> c_int;
 type LastErrorFn = unsafe extern "C" fn() -> *const c_char;
 
 /// The signature the shim calls back on. `detail` is a UTF-8 C string that is
@@ -262,6 +263,7 @@ pub struct Shim {
     contents: ContentsFn,
     pull_content: PullFn,
     post_view: PostViewFn,
+    live_view_status: LiveViewStatusFn,
     live_view_info: LiveViewInfoFn,
     live_view: LiveViewFn,
     focus_lock: FocusLockFn,
@@ -343,6 +345,7 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
         contents: fetch(&library, b"tether_contents_json\0")?,
         pull_content: fetch(&library, b"tether_pull_content\0")?,
         post_view: fetch(&library, b"tether_post_view\0")?,
+        live_view_status: fetch(&library, b"tether_live_view_status\0")?,
         live_view_info: fetch(&library, b"tether_live_view_info\0")?,
         live_view: fetch(&library, b"tether_live_view\0")?,
         focus_lock: fetch(&library, b"tether_focus_lock\0")?,
@@ -630,6 +633,22 @@ impl Shim {
             )
         };
         self.check(code, "tether_pull_content")
+    }
+
+    /// What the camera says about live view, in words.
+    ///
+    /// `0` not supported, `1` supported but disabled, `2` enabled. A zero-sized frame
+    /// buffer means something different in each case, and the difference decides what
+    /// the photographer does about it.
+    pub fn live_view_status(&self) -> String {
+        match unsafe { (self.live_view_status)() } {
+            0 => "not supported by this camera".to_owned(),
+            1 => {
+                "supported, but the camera will not send a picture in its current state".to_owned()
+            }
+            2 => "enabled".to_owned(),
+            other => format!("the camera would not say (returned {other})"),
+        }
     }
 
     /// Width, height and required buffer size of a live-view image.
