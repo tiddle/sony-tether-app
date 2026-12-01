@@ -53,6 +53,11 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+  # Stamped into the binary so the window can say which release it is. Without this
+  # every build reports the crate version, and "which alpha are you running?" becomes
+  # a question nobody can answer by looking.
+  TETHER_BUILD_TAG: ${{ inputs.tag || 'dev' }}
+
   # Sony's Camera Remote SDK, Windows x64. This is what the support page
   #   https://support.d-imaging.sony.co.jp/disoft_DL/SDK_DL/win_x64?fm=en
   # redirects to. Sony rotates the hash when they publish a new build, so if this

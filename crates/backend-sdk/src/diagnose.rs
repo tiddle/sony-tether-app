@@ -36,10 +36,7 @@ const STEP_BUDGET: Duration = Duration::from_secs(20);
 pub fn report() -> Vec<String> {
     let mut lines = Vec::new();
 
-    lines.push(format!(
-        "tether-app {} — diagnostics",
-        env!("CARGO_PKG_VERSION")
-    ));
+    lines.push(format!("tether-app {} — diagnostics", crate::version()));
     lines.push(format!(
         "platform: {} {}",
         std::env::consts::OS,

@@ -32,4 +32,6 @@ strip = "symbols"
 # Sixteen codegen units: the default, and the fastest thing to compile. One would give
 # a slightly smaller binary and a much slower build.
 codegen-units = 16
-panic = "abort"
+# Panic unwinds. It was abort, for build speed, which turned any panic into instant
+# silent death — and "the app crashes when I press Disconnect" is exactly what that
+# looks like. A message is worth more than the seconds it saves.

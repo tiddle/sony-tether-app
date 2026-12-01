@@ -99,6 +99,15 @@ pub fn sdk_status() -> std::result::Result<loader::SdkLocation, loader::SdkLoadE
     loader::SdkLocation::discover()
 }
 
+/// Which release this is.
+///
+/// The artifact tag, set by the release workflow, so a build can be identified by
+/// looking at it rather than by guessing from a commit hash. Falls back to the crate
+/// version when built by hand.
+pub fn version() -> &'static str {
+    option_env!("TETHER_BUILD_TAG").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 /// Let go of the camera, for good.
 ///
 /// Calling this is not politeness: the SDK claims the USB device, and a process that
@@ -331,12 +340,22 @@ impl CameraBackend for SdkBackend {
     }
 
     fn disconnect(&mut self) -> Result<()> {
-        // Stop talking to the camera first, then dismantle the session.
+        // Stop talking to the camera first, then dismantle the session. Each step is
+        // logged, because a crash in here has to have a location.
+        self.emit(BackendEvent::Log(
+            "disconnecting: stopping the poll thread".to_owned(),
+        ));
         end_session();
         stop_live_view();
 
         if let Some(shim) = ffi::loaded() {
+            self.emit(BackendEvent::Log(
+                "disconnecting: closing the session".to_owned(),
+            ));
             let _ = shim.disconnect();
+            self.emit(BackendEvent::Log(
+                "disconnecting: releasing the SDK".to_owned(),
+            ));
             shim.release();
         }
 

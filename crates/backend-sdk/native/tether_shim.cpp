@@ -271,7 +271,12 @@ const char* error_name(SCRSDK::CrError error) {
         case 0x8706: return "CrError_Adaptor_CreateDevice";
         case 0x8800: return "CrError_Device";
         case 0x8C00: return "CrError_Contents";
-        case 0x8D00: return "CrError_RemoteTransfer";
+        case 0x8D00: return "CrError_RemoteTransfer_Unknown";
+        case 0x8D01: return "CrError_RemoteTransfer_VideoFileNotSupported";
+        case 0x8D02: return "CrError_RemoteTransfer_ContentNotFound";
+        case 0x8D03: return "CrError_RemoteTransfer_GetContentsDataDisable";
+        case 0x8D04: return "CrError_RemoteTransfer_StatusError";
+        case 0x8D05: return "CrError_RemoteTransfer_GetContentsInfoListProcessing";
         default: return nullptr;
     }
 }
@@ -1087,15 +1092,36 @@ int32_t tether_pull_content(uint32_t slot, uint32_t content_id, uint32_t file_id
     const std::basic_string<CrChar> wide_dir = cr_from_utf8(dir);
     const std::basic_string<CrChar> wide_name = cr_from_utf8(name);
 
-    SCRSDK::CrError error = SCRSDK::GetRemoteTransferContentsDataFile(
-        g_state.handle, static_cast<SCRSDK::CrSlotNumber>(slot), content_id, file_id,
-        division_size, const_cast<CrChar*>(wide_dir.c_str()),
-        const_cast<CrChar*>(wide_name.c_str()));
+    /*
+     * Three of these codes are the camera saying "not yet" rather than "no":
+     *
+     *   0x8D03 GetContentsDataDisable          it will not hand over data just now
+     *   0x8D04 StatusError                     it is in the middle of something
+     *   0x8D05 GetContentsInfoListProcessing   it is still building the list
+     *
+     * The SDK is explicit that the contents list is assembled asynchronously and
+     * announced through OnNotifyRemoteTransferContentsListChanged. Acting on the
+     * photograph immediately after the shutter is therefore racing it, and the race is
+     * usually lost by a fraction of a second.
+     */
+    SCRSDK::CrError error = 0;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        error = SCRSDK::GetRemoteTransferContentsDataFile(
+            g_state.handle, static_cast<SCRSDK::CrSlotNumber>(slot), content_id,
+            file_id, division_size, const_cast<CrChar*>(wide_dir.c_str()),
+            const_cast<CrChar*>(wide_name.c_str()));
 
-    if (error != 0) {
-        return fail_sdk("GetRemoteTransferContentsDataFile", error);
+        if (error == 0) {
+            return TETHER_OK;
+        }
+        if (error != 0x8D03 && error != 0x8D04 && error != 0x8D05) {
+            break;
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
     }
-    return TETHER_OK;
+
+    return fail_sdk("GetRemoteTransferContentsDataFile", error);
 }
 
 const char* tether_last_error(void) {

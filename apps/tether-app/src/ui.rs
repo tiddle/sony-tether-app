@@ -720,7 +720,7 @@ impl TetherApp {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("Sony tether");
-            ui.label(egui::RichText::new("pre-alpha").weak());
+            ui.label(egui::RichText::new(backend_sdk::version()).weak());
             ui.separator();
 
             let connected = self.is_connected();

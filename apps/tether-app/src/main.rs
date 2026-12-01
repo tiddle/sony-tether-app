@@ -1,14 +1,45 @@
-//! Pre-alpha tether app for the Sony A7 IV.
+//! Tether app for the Sony A7 IV.
 //!
-//! Milestone M2 is where this becomes useful: live view, shutter release and
-//! automatic download. Today it shows the window, the wiring between the UI and
-//! the backend, and an honest status line when the Sony SDK is not configured.
+//! No console window in a release build: it is a desktop application, and a black
+//! terminal following it around is both ugly and, when the window closes, left behind.
+//! Debug builds keep theirs, because that is where messages go while working.
+//!
+//! Because a release has no console, panics are written to `crash.txt` beside the
+//! executable. A crash nobody can read is a crash nobody can fix.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod live;
 mod review;
 mod ui;
 
+use std::fmt::Write as _;
+
+/// Write panics somewhere they can be read afterwards.
+fn log_panics_to_a_file() {
+    let previous = std::panic::take_hook();
+
+    std::panic::set_hook(Box::new(move |info| {
+        let mut text = format!("tether-app {} panicked\n\n{info}\n", backend_sdk::version());
+        if let Some(location) = info.location() {
+            let _ = writeln!(text, "at {}:{}", location.file(), location.line());
+        }
+
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(folder) = exe.parent() {
+                let _ = std::fs::write(folder.join("crash.txt"), &text);
+            }
+        }
+
+        // Also to stderr: a debug build has a console, and that is where it belongs.
+        eprintln!("{text}");
+        previous(info);
+    }));
+}
+
 fn main() -> eframe::Result {
+    log_panics_to_a_file();
+
     /*
      * Diagnostics before anything graphical. This is the command to ask someone to run
      * when the app does not work on their machine, and it has to work even when the
@@ -45,7 +76,7 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 720.0])
             .with_min_inner_size([760.0, 520.0])
-            .with_title("Sony tether (pre-alpha)"),
+            .with_title(format!("Sony tether {}", backend_sdk::version())),
         ..Default::default()
     };
 
