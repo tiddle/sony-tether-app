@@ -320,6 +320,28 @@ merely bad news.
 
 ### What the first camera attempt taught us
 
+The camera was found and connected on the first try with the flat layout. Three things
+came out of the run, all of them ours:
+
+**`CrChar` was the wrong width.** The report showed the body as `I /  on U`, which is
+`ILCE-7M4` read as bytes: `wchar_t` strings stop at the first zero byte. Sony's Windows
+samples compile with `UNICODE _UNICODE`, so their DLL hands out wide strings, and a
+shim built without it reads one character and stops. The shim now compiles with
+UNICODE on Windows, converts in both directions, and asserts the platform's
+convention rather than a size. `CrContentsFile::filePath` is `CrInt8*` and stays
+narrow in both builds.
+
+This is worth remembering as a class: a header whose types depend on a preprocessor
+define is an ABI that depends on the build flags of whoever compiled the binary you
+are linking against. The only way to know is to look at how the vendor builds theirs.
+
+**Live view was called out of order.** `GetLiveViewImageInfo` returned
+`CrError_Api_InvalidCalled` (0x00008402) until `GetLiveViewProperties` was called
+first, which is what Sony's sample does.
+
+**The error decoder was missing the `Api` family**, so 0x8402 was unmamed when it
+first appeared. It names them now.
+
 The shim loaded, `Init` succeeded, and `EnumCameraObjects` returned no camera with no
 error — which reads as "not plugged in" and was not. Two things came out of it:
 

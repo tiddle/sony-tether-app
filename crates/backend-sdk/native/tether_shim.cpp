@@ -30,11 +30,30 @@
 #include "IDeviceCallback.h"
 
 /*
- * CrChar is char unless UNICODE is defined, in which case it becomes wchar_t and
- * every string in this file is wrong. Fail loudly at compile time instead.
+ * `CrChar` follows the UNICODE define, and the SDK binary was built one way or the
+ * other: Sony's Windows samples compile with `UNICODE _UNICODE`, so on Windows their
+ * DLL hands out wide strings. Compiling without it there produced a shim that read
+ * "ILCE-7M4" as "I", because reading a UTF-16 buffer as bytes stops at the first zero.
+ *
+ * Match the platform's own build: wide on Windows, narrow elsewhere.
  */
+/*
+ * `CrChar` follows the UNICODE define, and the SDK binary was built one way or the
+ * other: Sony's Windows samples compile with `UNICODE _UNICODE`, so on Windows their
+ * DLL hands out wide strings. Compiling without it there produced a shim that read
+ * "ILCE-7M4" as "I", because reading a UTF-16 buffer as bytes stops at the first zero.
+ *
+ * The rule is to match what the platform's SDK was built with. Their CMake sets the
+ * define inside `if(WIN32)`, so Windows is wide and the rest are narrow.
+ */
+#if defined(_WIN32)
+static_assert(sizeof(CrChar) == 2,
+              "on Windows the SDK's CrChar is wchar_t, so build the shim with UNICODE "
+              "as Sony's own samples do");
+#else
 static_assert(sizeof(CrChar) == 1,
-              "build the shim without UNICODE/UNICODE: the SDK's CrChar must be char");
+              "outside Windows the SDK's CrChar is char, so do not define UNICODE");
+#endif
 
 namespace {
 
@@ -71,12 +90,54 @@ std::string utf8_from_utf16(const uint16_t* text) {
     return out;
 }
 
-/* Sony's CrChar is char here, so this is only about not trusting the pointer. */
+/* The SDK's own string type, read into UTF-8 whatever width it happens to be. */
 std::string text_from(const CrChar* text) {
     if (text == nullptr) {
         return {};
     }
-    return std::string(reinterpret_cast<const char*>(text));
+    if (sizeof(CrChar) == 1) {
+        return std::string(reinterpret_cast<const char*>(text));
+    }
+    return utf8_from_utf16(reinterpret_cast<const uint16_t*>(text));
+}
+
+/* And the other way, for the calls that take a path or a file name. */
+std::basic_string<CrChar> cr_from_utf8(const std::string& text) {
+    std::basic_string<CrChar> out;
+
+    if (sizeof(CrChar) == 1) {
+        out.assign(text.begin(), text.end());
+        return out;
+    }
+
+    size_t i = 0;
+    while (i < text.size()) {
+        uint32_t code = static_cast<unsigned char>(text[i]);
+        size_t extra = 0;
+        if (code >= 0xF0) {
+            code &= 0x07;
+            extra = 3;
+        } else if (code >= 0xE0) {
+            code &= 0x0F;
+            extra = 2;
+        } else if (code >= 0xC0) {
+            code &= 0x1F;
+            extra = 1;
+        }
+        for (size_t k = 0; k < extra && i + 1 < text.size(); ++k) {
+            code = (code << 6) | (static_cast<unsigned char>(text[++i]) & 0x3F);
+        }
+        ++i;
+
+        if (code >= 0x10000) {
+            const uint32_t pair = code - 0x10000;
+            out.push_back(static_cast<CrChar>(0xD800 + (pair >> 10)));
+            out.push_back(static_cast<CrChar>(0xDC00 + (pair & 0x3FF)));
+        } else {
+            out.push_back(static_cast<CrChar>(code));
+        }
+    }
+    return out;
 }
 
 std::string json_escape(const std::string& raw) {
@@ -172,7 +233,14 @@ const char* error_name(SCRSDK::CrError error) {
         case 0x8205: return "CrError_Connect_SendCommand";
         case 0x8207: return "CrError_Connect_Disconnected";
         case 0x8300: return "CrError_Memory";
-        case 0x8400: return "CrError_Api";
+        case 0x8400: return "CrError_Api_Unknown";
+        case 0x8401: return "CrError_Api_Insufficient";
+        case 0x8402: return "CrError_Api_InvalidCalled";
+        case 0x8403: return "CrError_Api_NoApplicableInformation";
+        case 0x8404: return "CrError_Api_OutOfModelList";
+        case 0x8405: return "CrError_Api_NotSupportModelOfUSB";
+        case 0x8406: return "CrError_Api_NotSupportModelOfEthernet";
+        case 0x8407: return "CrError_Api_InvalidSerialNumber";
         case 0x8500: return "CrError_Init";
         case 0x8600: return "CrError_Polling";
         case 0x8700: return "CrError_Adaptor_Unknown";
@@ -505,6 +573,20 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
 
     g_state.connected = true;
 
+    /*
+     * Sony's sample reads the live-view properties before asking for the image
+     * geometry, and jumping straight to the geometry earns CrError_Api_InvalidCalled
+     * (0x00008402). Harmless to do first, and it is what the sequence expects.
+     */
+    {
+        SCRSDK::CrLiveViewProperty* properties = nullptr;
+        CrInt32 count = 0;
+        if (SCRSDK::GetLiveViewProperties(g_state.handle, &properties, &count) == 0 &&
+            properties != nullptr) {
+            SCRSDK::ReleaseLiveViewProperties(g_state.handle, properties);
+        }
+    }
+
     /* Cache the live-view geometry so the caller can size one buffer up front. */
     SCRSDK::CrImageInfo image_info;
     error = SCRSDK::GetLiveViewImageInfo(g_state.handle, &image_info);
@@ -758,8 +840,11 @@ int32_t tether_contents_json(char* buf, int32_t len) {
                 }
                 for (CrInt32u f = 0; f < item.filesNum; ++f) {
                     const SCRSDK::CrContentsFile& file = item.files[f];
-                    const std::string name = text_from(
-                        reinterpret_cast<const CrChar*>(file.filePath));
+                    const std::string name =
+                        file.filePath == nullptr
+                            ? std::string()
+                            : std::string(
+                                  reinterpret_cast<const char*>(file.filePath));
                     if (name.empty()) {
                         continue;
                     }
@@ -811,9 +896,13 @@ int32_t tether_pull_content(uint32_t slot, uint32_t content_id, uint32_t file_id
     const CrInt32u division_size = 0x1000000;
 #endif
 
+    const std::basic_string<CrChar> wide_dir = cr_from_utf8(dir);
+    const std::basic_string<CrChar> wide_name = cr_from_utf8(name);
+
     SCRSDK::CrError error = SCRSDK::GetRemoteTransferContentsDataFile(
         g_state.handle, static_cast<SCRSDK::CrSlotNumber>(slot), content_id, file_id,
-        division_size, const_cast<CrChar*>(dir), const_cast<CrChar*>(name));
+        division_size, const_cast<CrChar*>(wide_dir.c_str()),
+        const_cast<CrChar*>(wide_name.c_str()));
 
     if (error != 0) {
         return fail_sdk("GetRemoteTransferContentsDataFile", error);

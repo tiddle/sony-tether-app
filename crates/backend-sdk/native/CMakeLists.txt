@@ -41,6 +41,11 @@ if(WIN32)
     # Sony's README requires the DLL runtime (/MD). Anything else and the C
     # runtime is shared twice, which is how you get silent crashes.
     set_property(TARGET tether_sdk_shim PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+
+    # And UNICODE, which decides whether the SDK's CrChar is char or wchar_t. Sony's
+    # own samples set it on Windows, so their DLL was built with wchar_t and hands out
+    # wide strings. Building without it produced a shim that read "ILCE-7M4" as "I".
+    target_compile_definitions(tether_sdk_shim PRIVATE UNICODE _UNICODE)
 else()
     # Link the library by full path rather than through -L. A -L directory ends up
     # in the RUNPATH, which would bake this machine's SDK location into a shipped
