@@ -890,6 +890,49 @@ int32_t tether_properties(char* buf, int32_t len) {
     return write_out(buf, len, json);
 }
 
+/// Ask the camera for the main live-view protocol, if it is not already on it.
+///
+/// Sony's live-view sample offers `p <1(Main),2(httpLV)> - set live view protocol`, and
+/// the property has a `None` value — an application has to choose one before the camera
+/// will send anything. We never chose, and the camera answered with a zero-byte buffer.
+///
+/// Caller holds `g_mutex`.
+bool use_main_live_view_protocol() {
+    const CrInt32u wanted = SCRSDK::CrDeviceProperty_LiveViewProtocol;
+
+    SCRSDK::CrDeviceProperty* properties = nullptr;
+    CrInt32 count = 0;
+    SCRSDK::CrError error = SCRSDK::GetDeviceProperties(g_state.handle, &properties, &count);
+    if (error != 0 || properties == nullptr) {
+        return false;
+    }
+
+    SCRSDK::CrDeviceProperty protocol;
+    bool found = false;
+    for (CrInt32 i = 0; i < count; ++i) {
+        if (properties[i].GetCode() == wanted) {
+            protocol = properties[i];
+            found = true;
+            break;
+        }
+    }
+    SCRSDK::ReleaseDeviceProperties(g_state.handle, properties);
+
+    if (!found) {
+        return false;
+    }
+
+    if (protocol.GetCurrentValue() == SCRSDK::CrLiveViewProtocol_Main) {
+        return true;
+    }
+    if (!protocol.IsSetEnableCurrentValue()) {
+        return false;
+    }
+
+    protocol.SetCurrentValue(SCRSDK::CrLiveViewProtocol_Main);
+    return SCRSDK::SetDeviceProperty(g_state.handle, &protocol) == 0;
+}
+
 int32_t tether_live_view_status(void) {
     std::lock_guard<std::mutex> lock(g_mutex);
 
@@ -957,6 +1000,23 @@ int32_t tether_live_view_info(int32_t* width, int32_t* height,
     }
     if (width == nullptr || height == nullptr || buffer_size == nullptr) {
         return fail(TETHER_ERR_BAD_ARGUMENT, "null out parameter");
+    }
+
+    /*
+     * Choose the protocol first. Sony's sample makes this a command the user has to
+     * issue, and until it is set the camera has no protocol to send a picture on — which
+     * is what a zero-byte buffer means.
+     */
+    static bool protocol_chosen = false;
+    if (!protocol_chosen) {
+        protocol_chosen = true;
+        const bool ok = use_main_live_view_protocol();
+        std::string message =
+            ok ? "asked the camera for the main live-view protocol"
+               : "could not set the live-view protocol; live view may stay empty";
+        if (g_state.notify != nullptr) {
+            g_state.notify(g_state.user, TETHER_EV_LOG, 0, message.c_str());
+        }
     }
 
     SCRSDK::CrImageInfo info;
