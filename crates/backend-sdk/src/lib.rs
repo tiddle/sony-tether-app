@@ -39,6 +39,18 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// How long the SDK may spend looking for cameras.
 const ENUM_TIMEOUT_SEC: i32 = 3;
 
+/// The control modes to try, best first.
+///
+/// `RemoteTransfer` does remote control and file transfer at once, which is what a
+/// tethering app wants. Not every body accepts it, and a camera that refuses it is
+/// still perfectly able to shoot, so a refusal falls back to plain remote control
+/// rather than failing the connection. Sony's own sample connects in `Remote`, which
+/// is why "their sample works" never proved this mode does.
+const CONNECT_MODES: [(i32, &str, bool); 2] = [
+    (ffi::mode::REMOTE_TRANSFER, "RemoteTransfer", true),
+    (ffi::mode::REMOTE, "Remote", false),
+];
+
 /// A frame larger than this is a shim bug, not a photograph. Refusing it beats
 /// allocating until the machine swaps.
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
@@ -185,14 +197,21 @@ impl CameraBackend for SdkBackend {
             *slot = self.events.clone();
         }
 
+        self.emit(BackendEvent::Log(format!(
+            "looking for cameras, up to {ENUM_TIMEOUT_SEC} seconds"
+        )));
+
         let cameras = shim.cameras(ENUM_TIMEOUT_SEC)?;
         let Some(camera) = cameras.first() else {
             shim.release();
             return Err(TetherError::Setup(
                 "No camera found.\n\
-                 1. Is the USB cable connected, and is it a data cable?\n\
-                 2. On the camera: Setup > USB > USB Connection Mode > Remote Shooting.\n\
-                 3. On Windows, is Sony's camera driver installed? Without it the camera is \
+                 1. Is any other tethering program running? Sony's sample, Imaging Edge, \
+                 Capture One, Lightroom: only one program can control a camera at a time, \
+                 and the others hold on to it until they close.\n\
+                 2. Is the USB cable connected, and is it a data cable?\n\
+                 3. On the camera: Setup > USB > USB Connection Mode > Remote Shooting.\n\
+                 4. On Windows, is Sony's camera driver installed? Without it the camera is \
                  invisible to the SDK.\n\
                  See docs/windows-setup.md."
                     .to_owned(),
@@ -204,9 +223,45 @@ impl CameraBackend for SdkBackend {
             camera.model, camera.name, camera.connection
         )));
 
-        // RemoteTransfer keeps the camera under control while its card is readable.
-        shim.connect(camera.index, ffi::mode::REMOTE_TRANSFER)?;
-        let info = shim.connected_camera()?;
+        /*
+         * Try the modes in turn. The first that works wins, and we remember which,
+         * because it decides whether the card can be read.
+         */
+        let mut connected = None;
+        let mut refusals = Vec::new();
+        for (mode, label, transfers) in CONNECT_MODES {
+            self.emit(BackendEvent::Log(format!("connecting in {label} mode")));
+            match shim.connect(camera.index, mode) {
+                Ok(()) => {
+                    connected = Some((label, transfers));
+                    break;
+                }
+                Err(err) => {
+                    self.emit(BackendEvent::Log(format!("{label} mode refused: {err}")));
+                    refusals.push(format!("{label}: {err}"));
+                }
+            }
+        }
+
+        let Some((label, transfers)) = connected else {
+            shim.release();
+            return Err(TetherError::Setup(format!(
+                "The camera was found but refused every connection mode.\n\n{}\n\n\
+                 Close any other tethering program and try again; if it keeps happening, \
+                 the error above names what the camera objected to.",
+                refusals.join("\n")
+            )));
+        };
+
+        self.emit(BackendEvent::Log(format!("connected in {label} mode")));
+        if !transfers {
+            self.emit(BackendEvent::Log(
+                "this mode cannot read the card, so photographs will not be fetched".to_owned(),
+            ));
+        }
+
+        let mut info = shim.connected_camera()?;
+        info.supports_transfer = transfers;
         self.emit(BackendEvent::Connected(info.clone()));
 
         /*
@@ -430,6 +485,21 @@ mod tests {
                 Err(TetherError::NotConnected)
             ));
         }
+    }
+
+    #[test]
+    fn the_modes_are_tried_best_first() {
+        assert_eq!(CONNECT_MODES[0].0, ffi::mode::REMOTE_TRANSFER);
+        assert!(CONNECT_MODES[0].2, "the first mode should allow transfers");
+        assert!(
+            !CONNECT_MODES[1].2,
+            "the fallback cannot read the card, so it must not claim it can"
+        );
+        assert_eq!(
+            CONNECT_MODES.len(),
+            2,
+            "two modes is a fallback, not a hunt"
+        );
     }
 
     #[test]

@@ -28,13 +28,18 @@ pub enum Transport {
     Network,
 }
 
-/// What a connected body told us about itself.
+/// What a connected body told us about itself, and what this session can do with it.
 #[derive(Clone, Debug)]
 pub struct CameraInfo {
     pub id: CameraId,
     pub model: String,
     pub firmware: Option<String>,
     pub transport: Transport,
+    /// Whether the session was opened in a mode that can read the card. Sony has
+    /// separate modes for remote control and for media access, and while one mode
+    /// does both, a camera that refuses it still shoots fine. When this is false the
+    /// app says so rather than offering downloads that cannot work.
+    pub supports_transfer: bool,
 }
 
 /// Shutter button position. A real camera distinguishes these, and so does the

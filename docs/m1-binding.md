@@ -259,10 +259,14 @@ R, C and T columns are them:
 | `ContentsTransfer` | media access, no shooting. The older way, and faster for bulk |
 | `RemoteTransfer` | **both at once.** Remote control and file transfer without a disconnect |
 
-We connect with `RemoteTransfer`. Sony's documentation is explicit that it "allows
-the user to execute the shooting process even during contents transfer", and warns
-that throughput is lower than ContentsTransfer, recommending that mode for bulk or
-large video.
+We try `RemoteTransfer` first, and fall back to `Remote` if the camera refuses it.
+A camera that will not do transfers is still perfectly able to shoot, so a refusal
+should not cost the connection. Sony's own sample connects in `Remote`, which is why
+"their sample works" never proved this mode does — and the first release that used
+`RemoteTransfer` was the first release that could tell us.
+
+When the fallback happens the app says so, and disables fetching rather than
+offering something that cannot work.
 
 ### The sequence
 
@@ -302,6 +306,17 @@ File names come from the camera, reduced to their last path component, and a nam
 already present in the folder gains a suffix rather than overwriting. Cameras reuse
 names after 9999 frames, and quietly replacing yesterday's photograph is not
 acceptable behaviour for a tethering tool.
+
+### Naming the failure
+
+SDK errors arrive as hex codes, which tell a reader nothing. The shim names the ones
+we can plausibly meet — the `Connect` family (`0x8200`–), the adaptor codes, and the
+families for init, memory, polling, contents and transfers — so a failure reads
+`Connect failed: CrError_Connect_Connect (0x00008201)` rather than `0x8201`.
+
+The app also says which step it reached: looking for cameras, connecting in which
+mode, connected. A report that stops mid-sequence is then diagnostic rather than
+merely bad news.
 
 ### Still to prove
 

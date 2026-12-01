@@ -566,10 +566,24 @@ impl TetherApp {
             egui::RichText::new(format!("files land in {}", self.session.root().display())).weak(),
         );
 
-        ui.checkbox(
-            &mut self.auto_download,
-            "Fetch each photograph as it is taken",
-        );
+        let can_transfer = self
+            .info
+            .as_ref()
+            .map(|info| info.supports_transfer)
+            .unwrap_or(true);
+        ui.add_enabled_ui(can_transfer, |ui| {
+            ui.checkbox(
+                &mut self.auto_download,
+                "Fetch each photograph as it is taken",
+            );
+        });
+        if !can_transfer {
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                "this camera refused the mode that reads the card, so photographs\
+                 \nwill not be fetched. Shooting still works.",
+            );
+        }
         if let Some((name, percent)) = &self.transfer {
             ui.label(format!("fetching {name}: {percent}%"));
         }

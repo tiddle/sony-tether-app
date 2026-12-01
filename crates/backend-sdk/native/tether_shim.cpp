@@ -156,10 +156,48 @@ int32_t fail(int32_t code, const std::string& message) {
  */
 constexpr SCRSDK::CrError kErrorAdaptorCreate = 0x8703;
 
+/*
+ * Name a few SDK error codes, because "0x00008201" tells a reader nothing and the
+ * values themselves are just an API detail. Only the families and the codes we can
+ * plausibly run into are here.
+ */
+const char* error_name(SCRSDK::CrError error) {
+    switch (static_cast<unsigned>(error)) {
+        case 0x8100: return "CrError_File";
+        case 0x8200: return "CrError_Connect_Unknown";
+        case 0x8201: return "CrError_Connect_Connect";
+        case 0x8202: return "CrError_Connect_ConnectIP";
+        case 0x8203: return "CrError_Connect_Release";
+        case 0x8204: return "CrError_Connect_GetProperty";
+        case 0x8205: return "CrError_Connect_SendCommand";
+        case 0x8207: return "CrError_Connect_Disconnected";
+        case 0x8300: return "CrError_Memory";
+        case 0x8400: return "CrError_Api";
+        case 0x8500: return "CrError_Init";
+        case 0x8600: return "CrError_Polling";
+        case 0x8700: return "CrError_Adaptor_Unknown";
+        case 0x8701: return "CrError_Adaptor_InvalidProperty";
+        case 0x8702: return "CrError_Adaptor_GetInfo";
+        case 0x8703: return "CrError_Adaptor_Create";
+        case 0x8704: return "CrError_Adaptor_SendCommand";
+        case 0x8706: return "CrError_Adaptor_CreateDevice";
+        case 0x8800: return "CrError_Device";
+        case 0x8C00: return "CrError_Contents";
+        case 0x8D00: return "CrError_RemoteTransfer";
+        default: return nullptr;
+    }
+}
+
 int32_t fail_sdk(const char* what, SCRSDK::CrError error) {
-    char buf[256];
-    std::snprintf(buf, sizeof(buf), "%s failed with SDK error 0x%08X", what,
-                  static_cast<unsigned>(error));
+    char buf[320];
+    const char* name = error_name(error);
+    if (name != nullptr) {
+        std::snprintf(buf, sizeof(buf), "%s failed: %s (0x%08X)", what, name,
+                      static_cast<unsigned>(error));
+    } else {
+        std::snprintf(buf, sizeof(buf), "%s failed with SDK error 0x%08X", what,
+                      static_cast<unsigned>(error));
+    }
     return fail(TETHER_ERR_SDK, buf);
 }
 

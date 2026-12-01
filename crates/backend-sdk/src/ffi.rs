@@ -511,6 +511,8 @@ impl Shim {
             // when the property dump is understood.
             firmware: None,
             transport,
+            // Decided by the caller, which knows which mode it connected in.
+            supports_transfer: true,
         })
     }
 
