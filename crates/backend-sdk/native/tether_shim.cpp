@@ -338,7 +338,28 @@ namespace {
 
 class ShimCallback : public SCRSDK::IDeviceCallback {
 public:
+    /*
+     * Every callback says so in the window's log.
+     *
+     * Whether the SDK calls this object at all is the question that decided the last
+     * few rounds, and it is answerable by observation rather than by argument.
+     */
+    static void announce(const char* which) {
+        std::string message = std::string("camera callback: ") + which;
+        tether_event_cb notify = nullptr;
+        void* user = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            notify = g_state.notify;
+            user = g_state.user;
+        }
+        if (notify != nullptr) {
+            notify(user, TETHER_EV_LOG, 0, message.c_str());
+        }
+    }
+
     void OnConnected(SCRSDK::DeviceConnectionVersioin) override {
+        announce("OnConnected");
         {
             std::lock_guard<std::mutex> signal_lock(g_signal_mutex);
             g_signalled_connected = true;
@@ -348,6 +369,7 @@ public:
     }
 
     void OnDisconnected(CrInt32u error) override {
+        announce("OnDisconnected");
         // Told apart from a connection, so waiting for one does not also succeed on
         // the other.
         {
@@ -359,6 +381,7 @@ public:
     }
 
     void OnPropertyChanged() override {
+        announce("OnPropertyChanged");
         emit(TETHER_EV_PROPERTY_CHANGED, 0, "");
     }
 
@@ -436,10 +459,12 @@ public:
     }
 
     void OnWarning(CrInt32u warning) override {
+        announce("OnWarning");
         emit(TETHER_EV_WARNING, static_cast<int32_t>(warning), "");
     }
 
     void OnError(CrInt32u error) override {
+        announce("OnError");
         emit(TETHER_EV_ERROR, static_cast<int32_t>(error), "");
     }
 
@@ -600,6 +625,17 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
     tether_event_cb report_to = nullptr;
     void* report_user = nullptr;
 
+    /*
+     * Sony's own sample passes empty strings here rather than null pointers, and it
+     * works on this camera while ours — with the defaulted nulls — is accepted and then
+     * never becomes ready. Whether the SDK reads a null as "no credentials supplied" or
+     * as "authentication pending" is not documented, so the working call is copied
+     * rather than reasoned about.
+     */
+    const char* empty_user_id = "";
+    const char* empty_password = "";
+    const char* empty_fingerprint = "";
+
     {
         std::lock_guard<std::mutex> lock(g_mutex);
 
@@ -656,11 +692,13 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
     asked_at = std::chrono::steady_clock::now();
     SCRSDK::CrError error = SCRSDK::Connect(
         const_cast<SCRSDK::ICrCameraObjectInfo*>(info), g_state.callback,
-        &g_state.handle, control_mode, SCRSDK::CrReconnecting_ON);
+        &g_state.handle, control_mode, SCRSDK::CrReconnecting_ON, empty_user_id,
+        empty_password, empty_fingerprint, 0);
     accepted_at = std::chrono::steady_clock::now();
 
     report_to = g_state.notify;
     report_user = g_state.user;
+
     if (error != 0) {
         delete g_state.callback;
         g_state.callback = nullptr;
