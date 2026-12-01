@@ -257,8 +257,20 @@ impl TetherApp {
     /// Called when the camera reports a change rather than on a timer: the SDK
     /// maintains the list and is told by the camera when it grows.
     fn refresh_contents(&mut self, initial: bool) {
+        let started = std::time::Instant::now();
         let contents = match self.backend.list_contents() {
-            Ok(contents) => contents,
+            Ok(contents) => {
+                let took = started.elapsed().as_secs_f32();
+                if took > 1.0 {
+                    // Slow enough to be worth knowing about: this runs on the UI thread
+                    // and is why connecting can feel like it has stopped.
+                    self.push_log(format!(
+                        "reading the card took {took:.1}s for {} item(s)",
+                        contents.len()
+                    ));
+                }
+                contents
+            }
             Err(err) => {
                 self.push_log(format!("cannot list what is on the card: {err}"));
                 return;

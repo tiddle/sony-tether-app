@@ -276,6 +276,20 @@ const char* error_name(SCRSDK::CrError error) {
     }
 }
 
+/// Whether one capture date is later than another.
+///
+/// The camera's list is not documented as ordered, so the newest folder is found by
+/// comparing rather than by trusting the last entry.
+bool newer_date(const SCRSDK::CrCaptureDate& candidate,
+                const SCRSDK::CrCaptureDate& current) {
+    if (candidate.year != current.year) return candidate.year > current.year;
+    if (candidate.month != current.month) return candidate.month > current.month;
+    if (candidate.day != current.day) return candidate.day > current.day;
+    if (candidate.hour != current.hour) return candidate.hour > current.hour;
+    if (candidate.minute != current.minute) return candidate.minute > current.minute;
+    return candidate.sec > current.sec;
+}
+
 int32_t fail_sdk(const char* what, SCRSDK::CrError error) {
     char buf[320];
     const char* name = error_name(error);
@@ -949,13 +963,29 @@ int32_t tether_contents_json(char* buf, int32_t len) {
         }
         any_slot_answered = true;
 
-        /* Ask for everything; the camera decides what "everything" is. */
-        SCRSDK::CrCaptureDate any_date;
+        /*
+         * Only the newest folder, not the whole card.
+         *
+         * Asking for everything made connecting take about twenty seconds on a card
+         * with any history on it, and it is not what a tethering session wants: the
+         * photographs being taken now, not last month's.
+         */
+        SCRSDK::CrCaptureDate newest;
+        bool have_date = false;
+        for (CrInt32u i = 0; i < date_count; ++i) {
+            if (!have_date || newer_date(dates[i], newest)) {
+                newest = dates[i];
+                have_date = true;
+            }
+        }
+
         SCRSDK::CrContentsInfo* contents = nullptr;
         CrInt32u content_count = 0;
         error = SCRSDK::GetRemoteTransferContentsInfoList(
-            g_state.handle, slot, SCRSDK::CrGetContentsInfoListType_All,
-            &any_date, 0, &contents, &content_count);
+            g_state.handle, slot,
+            have_date ? SCRSDK::CrGetContentsInfoListType_Range_Day
+                      : SCRSDK::CrGetContentsInfoListType_All,
+            have_date ? &newest : nullptr, 0, &contents, &content_count);
 
         if (error == 0 && contents != nullptr) {
             any_slot_answered = true;

@@ -59,8 +59,8 @@ const CONNECT_MODES: [(i32, &str, bool, i32); 2] = [
     (ffi::mode::REMOTE, "Remote", false, 10),
 ];
 
-/// A frame larger than this is a shim bug, not a photograph. Refusing it beats
-/// allocating until the machine swaps.
+/// A live-view buffer larger than this is a shim or camera fault, not a preview.
+/// Refusing it beats allocating until the machine swaps.
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
 /// Where shim events are delivered. One session per process, because Sony's
@@ -161,13 +161,15 @@ fn spawn_live_view(
     info: &CameraInfo,
     events: Sender<BackendEvent>,
 ) -> Result<()> {
-    let (width, height, buffer_size) = shim.live_view_info()?;
-    if buffer_size <= 0 || buffer_size as usize > MAX_FRAME_BYTES {
-        return Err(TetherError::Camera(format!(
-            "the camera reported a live-view buffer of {buffer_size} bytes, which is not \
-             something we will allocate"
-        )));
-    }
+    /*
+     * Ask for the geometry, but do not give up if the camera is not ready to answer.
+     *
+     * This used to fail the whole attempt, which meant a camera that became ready a
+     * moment later never produced a picture at all: the thread that would have polled
+     * it was never started. The thread now sorts the size out for itself, so live view
+     * recovers on its own.
+     */
+    let first = shim.live_view_info().ok().filter(|(_, _, size)| *size > 0);
 
     let stop = Arc::new(AtomicBool::new(false));
     if let Ok(mut slot) = LIVE_VIEW_STOP.lock() {
@@ -180,11 +182,38 @@ fn spawn_live_view(
     thread::Builder::new()
         .name("live-view".to_owned())
         .spawn(move || {
-            let mut buffer = vec![0u8; buffer_size as usize];
+            let (mut width, mut height) = first
+                .map(|(width, height, _)| (width, height))
+                .unwrap_or((0, 0));
+            let mut buffer = vec![0u8; first.map(|(_, _, size)| size as usize).unwrap_or(0)];
+
             let mut last_frame = u32::MAX;
             let mut failures = 0u32;
+            let mut said_why = false;
 
             while !flag.load(Ordering::Relaxed) && session_alive() {
+                if buffer.is_empty() || width == 0 {
+                    match shim.live_view_info() {
+                        Ok((w, h, size)) if size > 0 && size as usize <= MAX_FRAME_BYTES => {
+                            width = w;
+                            height = h;
+                            buffer = vec![0u8; size as usize];
+                            failures = 0;
+                        }
+                        Ok((_, _, _)) => {}
+                        Err(err) => {
+                            if !said_why {
+                                said_why = true;
+                                let _ = events.send(BackendEvent::Log(format!(
+                                    "live view is not available yet: {err}"
+                                )));
+                            }
+                            thread::sleep(Duration::from_millis(500));
+                            continue;
+                        }
+                    }
+                }
+
                 match shim.live_view(&mut buffer) {
                     Ok((0, _)) => {}
                     Ok((_size, frame_no)) if frame_no == last_frame => {}
@@ -396,8 +425,13 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
         say(format!(
             "connecting in {label} mode, allowing {timeout_seconds} seconds"
         ));
+        let attempt = std::time::Instant::now();
         match shim.connect(camera.index, mode, timeout_seconds) {
             Ok(()) => {
+                say(format!(
+                    "{label} ready after {:.1}s",
+                    attempt.elapsed().as_secs_f32()
+                ));
                 SESSION_ALIVE.store(true, Ordering::Relaxed);
                 connected = Some((label, transfers));
                 break;
@@ -433,16 +467,24 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
      * than failing the connection over a slow camera. This is on the connect thread,
      * which is why the waits are allowed to be sleeps.
      */
+    let live_view_started = std::time::Instant::now();
     let mut last_error = None;
-    for attempt in 0..10 {
+    // Four tries, not ten: the session is already up by now, so a live view that is
+    // not ready within a couple of seconds is not going to be, and ten attempts with
+    // growing waits added eleven seconds to every connection.
+    for attempt in 0..4 {
         match spawn_live_view(shim, &info, events.clone()) {
             Ok(()) => {
                 last_error = None;
+                say(format!(
+                    "live view started after {:.1}s",
+                    live_view_started.elapsed().as_secs_f32()
+                ));
                 break;
             }
             Err(err) => {
                 last_error = Some(err);
-                thread::sleep(Duration::from_millis(200 * (attempt + 1)));
+                thread::sleep(Duration::from_millis(500 * (attempt + 1)));
             }
         }
     }
