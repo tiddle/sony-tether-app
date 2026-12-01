@@ -104,9 +104,15 @@ pub struct TetherApp {
     in_flight: HashMap<u64, PathBuf>,
     /// When the current connection attempt started, for the status line.
     connecting_since: Option<std::time::Instant>,
-    /// What was already on the card when we connected has been catalogued. Those are
-    /// not fetched: "fetch each photograph as it is taken" means taken, not existing.
-    first_listing_done: bool,
+    /// Whether a first, complete listing of the card has been taken. Everything in it
+    /// is recorded as already seen and never fetched: "fetch each photograph as it is
+    /// taken" means taken, not existing.
+    ///
+    /// It is set by whichever listing succeeds first, not by a particular caller. The
+    /// camera announces its whole contents list as "added" — 1669 items in one go on
+    /// this card — so a listing that fails and then a callback that arrives would
+    /// otherwise treat every photograph on the card as new.
+    baseline_done: bool,
     listing_started: Option<std::time::Instant>,
     listing_attempts: u32,
     /// When the shutter was last released. Used to check the card a moment later.
@@ -173,7 +179,7 @@ impl TetherApp {
             settings_dirty: false,
             auto_download: true,
             connecting_since: None,
-            first_listing_done: false,
+            baseline_done: false,
             listing_started: None,
             listing_attempts: 0,
             shot_at: None,
@@ -256,7 +262,7 @@ impl TetherApp {
     ///
     /// Called when the camera reports a change rather than on a timer: the SDK
     /// maintains the list and is told by the camera when it grows.
-    fn refresh_contents(&mut self, initial: bool) {
+    fn refresh_contents(&mut self) {
         let started = std::time::Instant::now();
         let contents = match self.backend.list_contents() {
             Ok(contents) => {
@@ -276,6 +282,10 @@ impl TetherApp {
                 return;
             }
         };
+
+        // The first successful listing is the baseline, whoever asked for it.
+        let initial = !self.baseline_done;
+        self.baseline_done = true;
 
         let mut new_items = 0;
         for image in contents {
@@ -416,17 +426,22 @@ impl TetherApp {
     /// the connection opens, and the UI thread has better things to do than wait for
     /// it.
     fn pump_card_listing(&mut self) {
-        if !self.is_connected() || self.first_listing_done {
+        // The baseline is the whole job. Once it exists, there is nothing to pump.
+        if !self.is_connected() || self.baseline_done {
             return;
         }
 
         if self.listing_attempts >= 5 {
-            self.first_listing_done = true;
-            self.push_log(
-                "could not read the card yet; new photographs will still be fetched when \
-                 the camera reports them"
-                    .to_owned(),
-            );
+            // Say it once, then stop: this runs every frame, and a log line per frame
+            // drowns everything else.
+            if self.listing_attempts == 5 {
+                self.listing_attempts += 1;
+                self.push_log(
+                    "could not read the card yet; photographs will still be fetched when \
+                     the camera reports them"
+                        .to_owned(),
+                );
+            }
             return;
         }
 
@@ -438,8 +453,8 @@ impl TetherApp {
         }
 
         self.listing_attempts += 1;
-        self.refresh_contents(true);
-        self.first_listing_done = true;
+        // Sets the baseline itself, if it succeeds.
+        self.refresh_contents();
     }
 
     /// Look at the card a moment after the shutter, as a second way of noticing a new
@@ -460,7 +475,7 @@ impl TetherApp {
         self.shot_at = None;
 
         if self.is_connected() {
-            self.refresh_contents(false);
+            self.refresh_contents();
         }
     }
 
@@ -591,7 +606,7 @@ impl TetherApp {
                     self.connecting_since = None;
 
                     // Catalogue what is already on the card, without fetching it.
-                    self.first_listing_done = false;
+                    self.baseline_done = false;
                     self.listing_started = None;
                     self.listing_attempts = 0;
                 }
@@ -657,7 +672,7 @@ impl TetherApp {
                 }
                 BackendEvent::ContentsChanged { slot, added } => {
                     self.push_log(format!("camera reports {added} new item(s) in slot {slot}"));
-                    self.refresh_contents(false);
+                    self.refresh_contents();
                 }
                 BackendEvent::DownloadProgress { filename, percent } => {
                     // Only worth a line every tenth of the way, or the log becomes
