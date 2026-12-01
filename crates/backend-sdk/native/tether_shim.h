@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 5
+#define TETHER_SHIM_ABI_VERSION 6
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -57,7 +57,10 @@ enum TetherEvent {
        us when it changes. */
     TETHER_EV_CONTENTS_CHANGED = 10,
     /* `code` is the percentage transferred, `detail` the file name. */
-    TETHER_EV_TRANSFER_PROGRESS = 11
+    TETHER_EV_TRANSFER_PROGRESS = 11,
+    /* Something worth putting in the window's log. From the shim, because some of
+       what takes time happens on this side of the boundary. */
+    TETHER_EV_LOG = 12
 };
 
 /*

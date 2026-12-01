@@ -577,6 +577,10 @@ int32_t tether_enum_cameras(char* buf, int32_t len, int32_t timeout_sec) {
  */
 int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
                        int32_t mode, int32_t timeout_seconds) {
+    /* Measured across the two blocks below, and reported through the event callback. */
+    std::chrono::steady_clock::time_point asked_at;
+    std::chrono::steady_clock::time_point accepted_at;
+
     {
         std::lock_guard<std::mutex> lock(g_mutex);
 
@@ -629,9 +633,11 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
         control_mode = SCRSDK::CrSdkControlMode_RemoteTransfer;
     }
 
+    asked_at = std::chrono::steady_clock::now();
     SCRSDK::CrError error = SCRSDK::Connect(
         const_cast<SCRSDK::ICrCameraObjectInfo*>(info), g_state.callback,
         &g_state.handle, control_mode, SCRSDK::CrReconnecting_ON);
+    accepted_at = std::chrono::steady_clock::now();
     if (error != 0) {
         delete g_state.callback;
         g_state.callback = nullptr;
@@ -650,6 +656,33 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
             signal_lock, std::chrono::seconds(seconds), [] {
                 return g_signalled_connected || g_signalled_disconnected;
             });
+
+        const auto waited_ms = static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - accepted_at)
+                .count());
+        {
+            /* Published straight to the window's log: this is where a slow connection
+               spends its time, and guessing has cost enough. */
+            std::string message =
+                "Connect was accepted in " +
+                std::to_string(static_cast<long long>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(accepted_at -
+                                                                         asked_at)
+                        .count())) +
+                " ms, and the camera took " + std::to_string(waited_ms) +
+                " ms to report ready";
+            tether_event_cb notify = nullptr;
+            void* user = nullptr;
+            {
+                std::lock_guard<std::mutex> signal_lock(g_signal_mutex);
+                notify = g_state.notify;
+                user = g_state.user;
+            }
+            if (notify != nullptr) {
+                notify(user, TETHER_EV_LOG, 0, message.c_str());
+            }
+        }
 
         if (!ready || !g_signalled_connected) {
             /*
@@ -803,19 +836,55 @@ int32_t tether_live_view_status(void) {
         return fail(TETHER_ERR_NOT_CONNECTED, "no camera is connected");
     }
 
-    CrInt32u code = SCRSDK::CrDeviceProperty_LiveViewStatus;
+    /*
+     * Asking for one property is the cheap way, but the camera is entitled not to
+     * answer a selective request, and this one evidently does not. Falling back to the
+     * full list costs a little and answers the question, which matters more.
+     */
+    const CrInt32u wanted = SCRSDK::CrDeviceProperty_LiveViewStatus;
+    CrInt32u code = wanted;
     SCRSDK::CrDeviceProperty* properties = nullptr;
     CrInt32 count = 0;
 
     SCRSDK::CrError error =
         SCRSDK::GetSelectDeviceProperties(g_state.handle, 1, &code, &properties, &count);
-    if (error != 0 || properties == nullptr || count < 1) {
-        return fail_sdk("GetSelectDeviceProperties(LiveViewStatus)", error);
+    if (error == 0 && properties != nullptr && count >= 1) {
+        const CrInt64u value = properties[0].GetCurrentValue();
+        SCRSDK::ReleaseDeviceProperties(g_state.handle, properties);
+        return static_cast<int32_t>(value);
     }
 
-    const CrInt64u value = properties[0].GetCurrentValue();
+    const std::string selective_error = error_name(error) != nullptr
+                                            ? error_name(error)
+                                            : std::to_string(error);
+
+    if (properties != nullptr) {
+        SCRSDK::ReleaseDeviceProperties(g_state.handle, properties);
+    }
+
+    properties = nullptr;
+    count = 0;
+    error = SCRSDK::GetDeviceProperties(g_state.handle, &properties, &count);
+    if (error != 0 || properties == nullptr) {
+        return fail_sdk("GetDeviceProperties", error);
+    }
+
+    int32_t found = -1;
+    for (CrInt32 i = 0; i < count; ++i) {
+        if (properties[i].GetCode() == wanted) {
+            found = static_cast<int32_t>(properties[i].GetCurrentValue());
+            break;
+        }
+    }
     SCRSDK::ReleaseDeviceProperties(g_state.handle, properties);
-    return static_cast<int32_t>(value);
+
+    if (found < 0) {
+        return fail(TETHER_ERR_SDK,
+                    "the camera does not report LiveViewStatus at all (a selective "
+                    "request failed with " +
+                        selective_error + ")");
+    }
+    return found;
 }
 
 int32_t tether_live_view_info(int32_t* width, int32_t* height,

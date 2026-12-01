@@ -59,6 +59,30 @@ const CONNECT_MODES: [(i32, &str, bool, i32); 2] = [
     (ffi::mode::REMOTE, "Remote", false, 10),
 ];
 
+/// Which mode to try, in what order.
+///
+/// `TETHER_CONNECTION_MODE` overrides it, so the choice can be tried on the camera
+/// without waiting for a build: `remote` for the mode Sony's own sample uses, which is
+/// reported to connect quickly, or `remote_transfer` for the one that can also fetch
+/// files. Anything else, or nothing, means try both.
+fn connect_modes() -> Vec<(i32, &'static str, bool, i32)> {
+    match std::env::var("TETHER_CONNECTION_MODE")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "remote" => vec![(ffi::mode::REMOTE, "Remote", false, 25)],
+        "remote_transfer" | "remotetransfer" => {
+            vec![(ffi::mode::REMOTE_TRANSFER, "RemoteTransfer", true, 25)]
+        }
+        "contents_transfer" | "contentstransfer" => {
+            vec![(ffi::mode::CONTENTS_TRANSFER, "ContentsTransfer", true, 25)]
+        }
+        _ => CONNECT_MODES.to_vec(),
+    }
+}
+
 /// A live-view buffer larger than this is a shim or camera fault, not a preview.
 /// Refusing it beats allocating until the machine swaps.
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
@@ -478,7 +502,7 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
      */
     let mut connected = None;
     let mut refusals = Vec::new();
-    for (mode, label, transfers, timeout_seconds) in CONNECT_MODES {
+    for (mode, label, transfers, timeout_seconds) in connect_modes() {
         say(format!(
             "connecting in {label} mode, allowing {timeout_seconds} seconds"
         ));
@@ -619,6 +643,7 @@ fn forward_event(event: i32, code: i32, detail: String) {
             BackendEvent::DownloadFinished { filename: detail }
         }
         ffi::event::WARNING => BackendEvent::Log(format!("camera warning 0x{code:08X}")),
+        ffi::event::LOG => BackendEvent::Log(detail),
         ffi::event::ERROR => {
             /*
              * A serious error, not a warning. The camera is in an unknown state, and

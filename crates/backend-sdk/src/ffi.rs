@@ -20,7 +20,7 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 5;
+pub const ABI_VERSION: i32 = 6;
 
 /// Largest manifest of cameras we will read. Far more than a tether rig needs.
 const ENUM_BUFFER: usize = 16 * 1024;
@@ -72,6 +72,9 @@ pub mod event {
     pub const CONTENTS_CHANGED: i32 = 10;
     /// `code` is the percentage copied, `detail` the file name.
     pub const TRANSFER_PROGRESS: i32 = 11;
+    /// A line for the window's log, from the shim. Some of what takes time happens on
+    /// that side of the boundary, and it has no other way to say so.
+    pub const LOG: i32 = 12;
 }
 
 /// What the camera is asked to do, mirroring the `TETHER_MODE_` values.
@@ -641,13 +644,19 @@ impl Shim {
     /// buffer means something different in each case, and the difference decides what
     /// the photographer does about it.
     pub fn live_view_status(&self) -> String {
-        match unsafe { (self.live_view_status)() } {
+        let value = unsafe { (self.live_view_status)() };
+        match value {
             0 => "not supported by this camera".to_owned(),
             1 => {
                 "supported, but the camera will not send a picture in its current state".to_owned()
             }
             2 => "enabled".to_owned(),
-            other => format!("the camera would not say (returned {other})"),
+            negative if negative < 0 => {
+                // The reason lives in the shim, and it is the interesting part. A bare
+                // number here — "returned -4" — told nobody anything.
+                self.error("reading the live-view status").to_string()
+            }
+            other => format!("the camera reported an unknown status ({other})"),
         }
     }
 
