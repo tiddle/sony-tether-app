@@ -109,6 +109,17 @@ Things no amount of reading would have produced:
 4. **Sony's Linux library needs `libxml2.so.2`.** Ubuntu 26.04 ships
    `libxml2.so.16`, so the Linux SDK does not load there without help. Another
    reason Windows, where the camera actually is, stays primary.
+5. **Windows does not search the directory of a DLL it is loading.** Our shim
+   imports `Cr_Core.dll` from the same `sdk` folder, `LoadLibraryEx` was called
+   with no flags, and the result was `LoadLibraryExW failed` with no explanation.
+   Sony's samples never hit it because their CMake copies the libraries next to the
+   executable — which is also why their sample working told us nothing about our
+   layout. The loader now registers `sdk/` and `sdk/CrAdapter/` and passes
+   `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`, and probes the load first so a failure names
+   the Windows error code. Full detail in [docs/sdk-layout.md](sdk-layout.md).
+
+Lesson worth keeping: a vendor sample that works proves the vendor's layout, not
+ours. The two were different in exactly the way that broke.
 
 ## Testing
 

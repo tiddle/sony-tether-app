@@ -109,11 +109,29 @@ failure and a silent fallback would hide it.
    (`srcameradriver.inf` and `.cat`, plus `libusbK.dll` and
    `WdfCoInstaller01009.dll`). The camera does **not** use the in-box PTP driver on
    Windows. Install instructions live in `RemoteSampleApp_IM_v2.02.00.pdf`.
-2. **DLL search path.** `Cr_Core.dll` loads its `CrAdapter/` siblings at runtime.
-   Before loading it, the shim must add both `sdk/` and `sdk/CrAdapter/` to the DLL
-   search path (`AddDllDirectory`, or `SetDefaultDllDirectories` plus
-   `LoadLibraryEx`). Getting this wrong produces "module not found" for a
-   dependency of a dependency, which reads like a bug in our code.
+2. **DLL search path** — handled in `crates/backend-sdk/src/ffi.rs`, and worth
+   understanding because it cost a release to learn.
+
+   Our shim imports `Cr_Core.dll`, and the two sit together in `sdk/`. Windows does
+   **not** search the directory of a DLL being loaded: `LoadLibraryEx` with no flags
+   looks in the application's directory, System32, the working directory and PATH.
+   So the shim loaded and its dependency did not, and the failure read
+   `LoadLibraryExW failed` with nothing to go on.
+
+   Sony's own samples never hit this because their CMake copies the libraries next
+   to the executable — which is also why the sample working proved nothing about our
+   layout.
+
+   The fix: `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)` to drop the
+   working directory and PATH from the search, `AddDllDirectory` for `sdk/` and
+   `sdk/CrAdapter/`, and `LoadLibraryEx` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+   LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`. libloading passes no flags of its own, so the
+   load goes through `libloading::os::windows::Library::load_with_flags`.
+
+   A one-shot probe loads the shim first, purely to read the Windows error code, so
+   a failure now names the cause: 126 is a missing dependency, 193 the wrong
+   architecture, 5 access denied — usually security software reacting to a freshly
+   downloaded file.
 
 The shim must also be built with the MSVC toolchain, not GNU: Sony's README
 requires the Visual C++ 2015-2022 redistributable. Rust's default
@@ -126,6 +144,14 @@ requires the Visual C++ 2015-2022 redistributable. Rust's default
    it is raised.
 2. **Device permissions.** The SDK drives the camera through libusb, so the process
    needs access to the USB device. Either run as root or add a udev rule.
+
+## Checking a package without running it
+
+`cargo xtask release` writes `BUILD-INFO.txt` and `checksums.txt`, and the workflow
+prints the zip's contents, but the quickest check is to open the zip: the app is
+`tether-app.exe`, and everything it needs is in the `sdk` folder beside it. The
+release page also offers GitHub's auto-generated `Source code` archives, which
+contain no binaries at all and are a frequent source of "the shim is missing".
 
 ## When nothing is found
 

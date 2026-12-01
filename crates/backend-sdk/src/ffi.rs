@@ -143,6 +143,108 @@ struct DeviceInfo {
     connected: bool,
 }
 
+/// Loading a DLL whose own dependencies live in the same folder.
+///
+/// `tether_sdk_shim.dll` imports `Cr_Core.dll`, and the two sit together in `sdk/`.
+/// Windows does not search the directory of a DLL being loaded: `LoadLibraryEx`
+/// with no flags looks in the application's directory, System32, the working
+/// directory and PATH. So the shim loads and its dependency does not, and the
+/// failure reads "LoadLibraryExW failed" with nothing to go on.
+///
+/// Sony's own samples never hit this because their CMake copies the libraries next
+/// to the executable. Our layout keeps them in `sdk/`, which is tidier and travels
+/// better, so we have to tell the loader where to look.
+#[cfg(windows)]
+mod windows_load {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    /// `LOAD_LIBRARY_SEARCH_USER_DIRS` is what `AddDllDirectory` fills, and it is
+    /// part of this set.
+    const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+    /// Look in the loaded DLL's own directory first.
+    const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+
+    /// Flags to hand to `LoadLibraryEx`, so the directories below are searched.
+    pub const LOAD_FLAGS: u32 = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+        fn AddDllDirectory(new_directory: *const u16) -> *mut c_void;
+        fn LoadLibraryExW(filename: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+        fn FreeLibrary(module: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    /// The directories that belong on the search path for a given SDK directory.
+    ///
+    /// `CrAdapter` is included for completeness: Sony's libraries load their
+    /// transport adaptors at run time, and taking them from the same tree is the
+    /// behaviour their arrangement implies.
+    pub fn directories(dir: &Path) -> Vec<PathBuf> {
+        let mut dirs = vec![dir.to_path_buf()];
+        let adapter = dir.join("CrAdapter");
+        if adapter.is_dir() {
+            dirs.push(adapter);
+        }
+        dirs
+    }
+
+    /// Register the SDK directory for this process. Safe to call repeatedly.
+    pub fn register(dir: &Path) {
+        unsafe {
+            // Ignore the result: on the Windows versions where this fails the load
+            // that follows reports the problem more precisely anyway.
+            let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            for candidate in directories(dir) {
+                let name = wide(&candidate);
+                let _ = AddDllDirectory(name.as_ptr());
+            }
+        }
+    }
+
+    /// Try the load once ourselves, purely to get the Windows error code, which
+    /// the loading library does not pass on.
+    ///
+    /// Returns `None` when the library loads, in which case it is unloaded again and
+    /// the caller proceeds normally.
+    pub fn probe(path: &Path) -> Option<u32> {
+        let name = wide(path);
+        unsafe {
+            let handle = LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_FLAGS);
+            if handle.is_null() {
+                return Some(GetLastError());
+            }
+            FreeLibrary(handle);
+            None
+        }
+    }
+
+    /// The codes worth naming, because they mean very different things.
+    pub fn describe(code: u32) -> &'static str {
+        match code {
+            2 => " - a file it needs is missing, or the path is wrong",
+            5 => {
+                " - access denied. Some antivirus and security software blocks newly downloaded DLLs"
+            }
+            126 => " - a DLL it depends on was not found. Cr_Core.dll should be beside it in sdk/",
+            127 => " - a function it needs is missing from one of those DLLs",
+            193 => " - not a valid Win32 application, which usually means the wrong architecture",
+            998 => " - invalid access to memory",
+            _ => "",
+        }
+    }
+}
+
 /// The loaded shim, with its functions resolved once.
 pub struct Shim {
     abi_version: AbiVersionFn,
@@ -186,9 +288,40 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
     }
 
     let path = shim_path(dir);
-    let library = unsafe { Library::new(&path) }.map_err(|err| {
+
+    #[cfg(windows)]
+    {
+        windows_load::register(dir);
+        if let Some(code) = windows_load::probe(&path) {
+            return Err(TetherError::Config(format!(
+                "cannot load the SDK shim at {}: Windows error {code}{}\n\
+                 The shim needs Sony's Cr_Core.dll beside it in the same folder, and \
+                 Sony's libraries need the Microsoft Visual C++ redistributable. See \
+                 docs/sdk-layout.md.",
+                path.display(),
+                windows_load::describe(code)
+            )));
+        }
+    }
+
+    let library = {
+        #[cfg(windows)]
+        {
+            // With the flags, not without: see the module above.
+            unsafe {
+                libloading::os::windows::Library::load_with_flags(&path, windows_load::LOAD_FLAGS)
+            }
+            .map(Library::from)
+        }
+        #[cfg(not(windows))]
+        {
+            unsafe { Library::new(&path) }
+        }
+    }
+    .map_err(|err| {
         TetherError::Config(format!(
-            "cannot load the SDK shim at {}: {err}",
+            "cannot load the SDK shim at {}: {err}\n\
+             The shim needs Sony's Cr_Core.dll beside it; see docs/sdk-layout.md.",
             path.display()
         ))
     })?;
@@ -496,6 +629,27 @@ fn buffer_to_string(buffer: &[c_char], written: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_search_path_covers_the_sdk_folder_and_its_adaptors() {
+        let dir = std::path::Path::new("C:\\sdk");
+        let dirs = windows_load::directories(dir);
+        assert_eq!(dirs.first(), Some(&dir.to_path_buf()));
+        // CrAdapter is only added when it is really there, so this asserts the
+        // shape rather than a fixed length.
+        assert!(dirs.len() <= 2);
+    }
+
+    #[test]
+    fn the_platform_error_codes_are_explained() {
+        #[cfg(windows)]
+        {
+            assert!(windows_load::describe(126).contains("Cr_Core.dll"));
+            assert!(windows_load::describe(193).contains("architecture"));
+            assert!(!windows_load::describe(9999).contains(" - "));
+        }
+    }
 
     #[test]
     fn shim_file_name_matches_the_platform() {
