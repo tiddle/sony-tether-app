@@ -243,6 +243,72 @@ fn session_report() -> Vec<String> {
     }
 }
 
+/// Try every connection mode, and in each one ask for live view and the card.
+///
+/// Live view and card access are not guaranteed in every mode: Sony has separate
+/// modes for remote control and for media, and one that claims both. Which modes
+/// actually work on a given body is not something the documentation answers, so this
+/// asks the camera directly, in one run, instead of one guess per release.
+fn mode_probe(shim: &'static ffi::Shim, index: i32) -> Vec<String> {
+    let mut lines = vec!["testing every connection mode:".to_owned()];
+
+    for (mode, label, claims_transfer) in [
+        (ffi::mode::REMOTE_TRANSFER, "RemoteTransfer", true),
+        (ffi::mode::REMOTE, "Remote", false),
+        (ffi::mode::CONTENTS_TRANSFER, "ContentsTransfer", true),
+    ] {
+        lines.push(format!("  {label}:"));
+
+        if let Err(err) = shim.connect(index, mode) {
+            lines.push(format!("    connect: refused — {err}"));
+            continue;
+        }
+        lines.push("    connect: ok".to_owned());
+
+        match shim.live_view_info() {
+            Ok((width, height, buffer)) => {
+                lines.push(format!(
+                    "    live view: reports {width}x{height}, {buffer} bytes"
+                ));
+                if buffer > 0 {
+                    let mut frame = vec![0u8; buffer as usize];
+                    match shim.live_view(&mut frame) {
+                        Ok((size, number)) => lines.push(format!(
+                            "    live view: one frame of {size} bytes, number {number}"
+                        )),
+                        Err(err) => lines.push(format!("    live view frame: failed — {err}")),
+                    }
+                }
+            }
+            Err(err) => lines.push(format!("    live view: failed — {err}")),
+        }
+
+        match shim.contents() {
+            Ok(items) => {
+                lines.push(format!("    card: {} item(s)", items.len()));
+                for item in items.iter().take(5) {
+                    lines.push(format!(
+                        "      [{}] {} — {} bytes",
+                        item.slot,
+                        item.file_name(),
+                        item.size
+                    ));
+                }
+            }
+            Err(err) => lines.push(format!("    card: failed — {err}")),
+        }
+
+        let _ = shim.disconnect();
+        lines.push(String::new());
+        lines.push(format!(
+            "  (this mode claims to {} read the card)",
+            if claims_transfer { "be able to" } else { "not" }
+        ));
+    }
+
+    lines
+}
+
 /// The SDK work itself, run on a thread so it can be abandoned.
 fn talk_to_sdk(shim: &'static ffi::Shim) -> Vec<String> {
     let mut lines = Vec::new();
@@ -255,46 +321,58 @@ fn talk_to_sdk(shim: &'static ffi::Shim) -> Vec<String> {
         }
     }
 
-    match shim.cameras(3) {
-        Ok(cameras) if cameras.is_empty() => {
-            lines.push("  EnumCameraObjects: no cameras found".to_owned());
-            let reason = shim.last_error_text();
-            if reason.trim().is_empty() {
-                lines.push(
-                    "    reason: the SDK reported success with no devices, so it is not an"
-                        .to_owned(),
-                );
-                lines.push(
-                    "    error it can name. The camera is absent, asleep, or held by".to_owned(),
-                );
-                lines.push("    another program.".to_owned());
-            } else {
-                lines.push(format!("    reason: {reason}"));
-            }
-            lines.push(
-                "    if a camera is connected and Sony's own sample can see it, the usual"
-                    .to_owned(),
-            );
-            lines.push(
-                "    cause is another program holding the device. Only one can at a time,"
-                    .to_owned(),
-            );
-            lines.push("    and Sony's sample keeps it until you quit it.".to_owned());
+    let cameras = match shim.cameras(3) {
+        Ok(cameras) => cameras,
+        Err(err) => {
+            lines.push(format!("  EnumCameraObjects: failed — {err}"));
+            shim.release();
+            return lines;
         }
-        Ok(cameras) => {
-            lines.push(format!(
-                "  EnumCameraObjects: {} camera(s) found",
-                cameras.len()
-            ));
-            for camera in &cameras {
-                lines.push(format!(
-                    "    [{}] {} / {} on {} (usb pid {})",
-                    camera.index, camera.model, camera.name, camera.connection, camera.usb_pid
-                ));
-            }
-        }
-        Err(err) => lines.push(format!("  EnumCameraObjects: failed — {err}")),
+    };
+
+    lines.push(format!(
+        "  EnumCameraObjects: {} camera(s) found",
+        cameras.len()
+    ));
+    for camera in &cameras {
+        lines.push(format!(
+            "    [{}] {} / {} on {} (usb pid {})",
+            camera.index, camera.model, camera.name, camera.connection, camera.usb_pid
+        ));
     }
+
+    let Some(camera) = cameras.first() else {
+        let reason = shim.last_error_text();
+        if reason.trim().is_empty() {
+            lines.push(
+                "  reason: the SDK reported success with no devices, so it is not an error"
+                    .to_owned(),
+            );
+            lines.push(
+                "  it can name. The camera is absent, asleep, or held by another program."
+                    .to_owned(),
+            );
+        } else {
+            lines.push(format!("  reason: {reason}"));
+        }
+        lines.push(
+            "  if a camera is connected and Sony's own sample can see it, the usual cause"
+                .to_owned(),
+        );
+        lines.push("  is another program holding the device: only one can, at a time.".to_owned());
+        shim.release();
+        return lines;
+    };
+
+    /*
+     * The decisive experiment, and the reason this exists: live view and card access
+     * are not guaranteed in every connection mode. Sony has separate modes for remote
+     * control and for media, and one that claims both. Which of them actually work on
+     * a given body is not something the documentation answers, so this asks the camera
+     * directly — in one run, rather than one guess per release.
+     */
+    lines.push(String::new());
+    lines.extend(mode_probe(shim, camera.index));
 
     // Put the SDK back where we found it. Nothing depends on it after this, but
     // leaving it initialised on the way out is the sort of thing that turns a

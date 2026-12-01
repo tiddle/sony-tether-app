@@ -8,6 +8,7 @@ pub mod backend;
 pub mod capability;
 pub mod config;
 pub mod error;
+pub mod raw;
 pub mod session;
 pub mod types;
 
@@ -15,8 +16,11 @@ pub use backend::CameraBackend;
 pub use capability::{CameraCapabilities, CameraEntry, FeatureSupport};
 pub use config::AppConfig;
 pub use error::{Result, TetherError};
+pub use raw::embedded_jpeg;
 pub use session::Session;
-pub use session::{extension_of, is_raw_extension, is_viewable_extension, newest_viewable};
+pub use session::{
+    extension_of, is_raw_extension, is_viewable_extension, newest_file, newest_viewable,
+};
 pub use types::{
     BackendEvent, ButtonState, CameraId, CameraInfo, CapturedImage, FrameRef, LiveViewFrame,
     Transport,

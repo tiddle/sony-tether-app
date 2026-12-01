@@ -60,6 +60,25 @@ const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 /// `Init` and `Release` are process-global.
 static EVENTS: Mutex<Option<Sender<BackendEvent>>> = Mutex::new(None);
 
+/// Whether the session is still usable.
+///
+/// Cleared the moment the SDK says the camera has gone, and checked before every call
+/// into it. A camera that has just been unplugged is the worst possible moment to poke
+/// the SDK: it is closed source, so the only defence against a crash inside it is not
+/// to call it. Learned the hard way — the live-view thread used to keep polling sixty
+/// times a second after an unplug, and the application died with it.
+static SESSION_ALIVE: AtomicBool = AtomicBool::new(false);
+
+/// Is the session still worth talking to?
+fn session_alive() -> bool {
+    SESSION_ALIVE.load(Ordering::Relaxed)
+}
+
+/// End the session, from whichever thread noticed.
+fn end_session() {
+    SESSION_ALIVE.store(false, Ordering::Relaxed);
+}
+
 /// Can we see an SDK directory right now? Used by the UI to explain itself.
 pub fn sdk_status() -> std::result::Result<loader::SdkLocation, loader::SdkLoadError> {
     loader::SdkLocation::discover()
@@ -104,6 +123,16 @@ impl SdkBackend {
         }
     }
 
+    /// The shim, unless the session is over.
+    ///
+    /// Every call into the SDK goes through here. See [`SESSION_ALIVE`].
+    fn live_shim() -> Result<&'static ffi::Shim> {
+        if !session_alive() {
+            return Err(TetherError::NotConnected);
+        }
+        ffi::loaded().ok_or(TetherError::NotConnected)
+    }
+
     /// Start polling live view on its own thread.
     ///
     /// The thread exists so a slow frame can never block the UI, and so the
@@ -129,7 +158,7 @@ impl SdkBackend {
                 let mut last_frame = u32::MAX;
                 let mut failures = 0u32;
 
-                while !flag.load(Ordering::Relaxed) {
+                while !flag.load(Ordering::Relaxed) && session_alive() {
                     match shim.live_view(&mut buffer) {
                         Ok((0, _)) => {}
                         Ok((_size, frame_no)) if frame_no == last_frame => {}
@@ -234,6 +263,7 @@ impl CameraBackend for SdkBackend {
             self.emit(BackendEvent::Log(format!("connecting in {label} mode")));
             match shim.connect(camera.index, mode) {
                 Ok(()) => {
+                    SESSION_ALIVE.store(true, Ordering::Relaxed);
                     connected = Some((label, transfers));
                     break;
                 }
@@ -293,6 +323,8 @@ impl CameraBackend for SdkBackend {
     }
 
     fn disconnect(&mut self) -> Result<()> {
+        // Stop talking to the camera first, then dismantle the session.
+        end_session();
         self.stop_live_view();
 
         if let Some(shim) = ffi::loaded() {
@@ -309,7 +341,7 @@ impl CameraBackend for SdkBackend {
     }
 
     fn shutter(&mut self, state: ButtonState) -> Result<()> {
-        let shim = ffi::loaded().ok_or(TetherError::NotConnected)?;
+        let shim = Self::live_shim()?;
 
         match state {
             // Half press locks focus and exposure, exactly like the button.
@@ -320,7 +352,7 @@ impl CameraBackend for SdkBackend {
     }
 
     fn list_contents(&self) -> Result<Vec<CapturedImage>> {
-        let shim = ffi::loaded().ok_or(TetherError::NotConnected)?;
+        let shim = Self::live_shim()?;
 
         let captures = shim
             .contents()?
@@ -336,7 +368,7 @@ impl CameraBackend for SdkBackend {
     }
 
     fn download(&mut self, image: &CapturedImage, dest: &std::path::Path) -> Result<()> {
-        let shim = ffi::loaded().ok_or(TetherError::NotConnected)?;
+        let shim = Self::live_shim()?;
 
         let (slot, content_id, file_id) = ffi::unpack_content(image.handle);
         let dir = dest
@@ -365,7 +397,7 @@ impl CameraBackend for SdkBackend {
     }
 
     fn properties_json(&self) -> Result<String> {
-        let shim = ffi::loaded().ok_or(TetherError::NotConnected)?;
+        let shim = Self::live_shim()?;
         shim.properties_json()
     }
 }
@@ -378,13 +410,24 @@ fn forward_event(event: i32, code: i32, detail: String) {
     let mapped = match event {
         ffi::event::CONNECTED => BackendEvent::Log("camera reports connected".to_owned()),
         ffi::event::DISCONNECTED => {
-            BackendEvent::Log(format!("camera reports disconnected (code 0x{code:08X})"))
+            /*
+             * The camera has gone. Everything from here is teardown: stop the live-view
+             * thread, refuse further calls, and tell the app, so it asks for the camera
+             * to be plugged back in rather than carrying on as though nothing happened.
+             */
+            end_session();
+            if let Some(sender) = EVENTS.lock().ok().and_then(|slot| slot.clone()) {
+                let _ = sender.send(BackendEvent::Log(format!(
+                    "the camera disconnected (code 0x{code:08X}): unplugged, asleep, or out of power"
+                )));
+                let _ = sender.send(BackendEvent::Disconnected);
+            }
+            return;
         }
         ffi::event::PROPERTY_CHANGED => BackendEvent::Log("camera settings changed".to_owned()),
         ffi::event::CONTENTS_TRANSFER => {
             BackendEvent::Log(format!("new image on the card: {detail}"))
         }
-        ffi::event::DOWNLOAD_COMPLETE => BackendEvent::Log(format!("download finished: {detail}")),
         ffi::event::POST_VIEW => BackendEvent::Log(format!("camera post-view: {detail}")),
         ffi::event::OPERATION_COMPLETE => {
             BackendEvent::Log(format!("operation 0x{code:08X} finished"))
@@ -402,15 +445,30 @@ fn forward_event(event: i32, code: i32, detail: String) {
                 .unwrap_or((0, 0));
             BackendEvent::ContentsChanged { slot, added }
         }
-        ffi::event::TRANSFER_PROGRESS if code >= 100 => {
-            BackendEvent::DownloadFinished { filename: detail }
-        }
         ffi::event::TRANSFER_PROGRESS => BackendEvent::DownloadProgress {
             filename: detail,
             percent: code.max(0) as u32,
         },
+        ffi::event::DOWNLOAD_COMPLETE => {
+            // `code` is the camera's notify value. Zero is success; anything else is
+            // worth saying out loud, because a failed transfer also finishes.
+            if code != 0 {
+                BackendEvent::Log(format!(
+                    "the camera reported notify {code} for {detail}; the file may be incomplete"
+                ));
+            }
+            BackendEvent::DownloadFinished { filename: detail }
+        }
         ffi::event::WARNING => BackendEvent::Log(format!("camera warning 0x{code:08X}")),
-        ffi::event::ERROR => BackendEvent::Error(format!("camera error 0x{code:08X}")),
+        ffi::event::ERROR => {
+            /*
+             * A serious error, not a warning. The camera is in an unknown state, and
+             * the SDK is least predictable from here, so the session ends rather than
+             * risking a crash inside code we cannot see.
+             */
+            end_session();
+            BackendEvent::Error(format!("the camera reported an error (0x{code:08X})"))
+        }
         other => BackendEvent::Log(format!("unknown shim event {other}")),
     };
 

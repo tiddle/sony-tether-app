@@ -404,9 +404,20 @@ impl TetherApp {
                     self.view = View::Live;
                 }
                 BackendEvent::Disconnected => {
-                    self.push_log("camera disconnected".into());
+                    self.push_log(
+                        "the camera is no longer connected. Plug it back in, then press \
+                         Connect"
+                            .to_owned(),
+                    );
+                    self.push_log(
+                        "If it went to sleep, raise the auto power-off time in the \
+                         camera's Setup menu"
+                            .to_owned(),
+                    );
                     self.info = None;
                     self.last_frame = None;
+                    self.in_flight.clear();
+                    self.transfer = None;
                     self.status = Status::Disconnected;
                 }
                 BackendEvent::Frame(frame) => self.last_frame = Some(frame),

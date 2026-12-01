@@ -112,22 +112,40 @@ impl PhotoView {
         let size = file_size_text(bytes);
         let extension = session::extension_of(path).unwrap_or_default();
 
-        if session::is_raw_extension(&extension) {
-            self.caption = format!("{name}  {size}");
-            self.reason = format!(
-                ".{extension} holds a JPEG preview inside the file. Extracting it is planned \
-                 with RAW support; until then this view shows JPEG and PNG only."
-            );
-            return;
-        }
-
-        if !session::is_viewable_extension(&extension) {
+        /*
+         * A raw file has no picture in it we can decode — but the camera put one in
+         * there for exactly this. Showing the preview costs nothing and is honest:
+         * it is what the camera rendered, not a raw development we pretend to do.
+         */
+        let decoded = if session::is_raw_extension(&extension) {
+            match camera_core::raw::embedded_jpeg(path) {
+                Ok(Some(jpeg)) => {
+                    self.caption = format!("{name}  {size}  (camera preview)");
+                    image::load_from_memory(&jpeg)
+                }
+                Ok(None) => {
+                    self.caption = format!("{name}  {size}");
+                    self.reason = format!(
+                        ".{extension} carries no preview we can find. Set the camera to \
+                         RAW+JPEG and the review tab gets a full-size picture to show."
+                    );
+                    return;
+                }
+                Err(err) => {
+                    self.caption = format!("{name}  {size}");
+                    self.reason = format!("cannot read the preview out of .{extension}: {err}");
+                    return;
+                }
+            }
+        } else if session::is_viewable_extension(&extension) {
+            image::open(path)
+        } else {
             self.caption = name;
             self.reason = format!("cannot display .{extension}");
             return;
-        }
+        };
 
-        match image::open(path) {
+        match decoded {
             Ok(decoded) => {
                 let rgba = decoded.to_rgba8();
                 let (width, height) = rgba.dimensions();
@@ -141,7 +159,15 @@ impl PhotoView {
                     pixels,
                     egui::TextureOptions::LINEAR,
                 ));
-                self.caption = format!("{name}  {width} x {height}  {size}");
+
+                // The caption keeps the preview note when there is one, so nobody
+                // mistakes a camera preview for the raw file itself.
+                let preview_note = if session::is_raw_extension(&extension) {
+                    "  (camera preview)"
+                } else {
+                    ""
+                };
+                self.caption = format!("{name}  {width} x {height}  {size}{preview_note}");
             }
             Err(err) => {
                 self.caption = name;

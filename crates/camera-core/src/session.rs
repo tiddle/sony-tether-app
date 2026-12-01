@@ -191,6 +191,31 @@ pub fn is_raw_extension(extension: &str) -> bool {
         .any(|known| known.eq_ignore_ascii_case(extension))
 }
 
+/// Newest file in `dir`, whatever kind it is.
+///
+/// Used to answer "did the file arrive, and if so where?" when the camera's idea of
+/// the destination differs from ours. Every extension counts, because a RAW is a file
+/// like any other.
+pub fn newest_file(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if newest.as_ref().is_none_or(|(best, _)| modified > *best) {
+            newest = Some((modified, path));
+        }
+    }
+
+    newest.map(|(_, path)| path)
+}
+
 /// Newest file in `dir` that the review view can show.
 ///
 /// A missing or unreadable directory means "nothing to show", not an error: on a
@@ -356,6 +381,17 @@ mod tests {
         // And a name with no extension still works.
         std::fs::write(dir.join("raw"), b"x").unwrap();
         assert_eq!(unique_path(dir, "raw"), dir.join("raw-1"));
+    }
+
+    #[test]
+    fn the_newest_file_can_be_a_raw() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_at(tmp.path(), "DSC00001.ARW", 10);
+        let newest = write_at(tmp.path(), "DSC00002.ARW", 20);
+
+        // Deliberately unlike newest_viewable, which only sees files it can decode.
+        assert_eq!(newest_file(tmp.path()).as_deref(), Some(newest.as_path()));
+        assert_eq!(newest_viewable(tmp.path()), None);
     }
 
     #[test]

@@ -354,12 +354,19 @@ public:
     void OnNotifyRemoteTransferResult(CrInt32u notify,
                                       CrInt32u per,
                                       CrChar* filename) override {
-        char code[16];
-        std::snprintf(code, sizeof(code), "%u", per);
-        emit(TETHER_EV_TRANSFER_PROGRESS, static_cast<int32_t>(per),
-             text_from(filename));
-        (void)notify;
-        (void)code;
+        /*
+         * `per` is the percentage copied and `notify` says whether it worked. Below
+         * 100 is progress; at 100 the transfer is over, and the notify code is the
+         * only thing that says whether the file is really on disk. Passing it on
+         * matters: a failed transfer also finishes.
+         */
+        if (per >= 100) {
+            emit(TETHER_EV_DOWNLOAD_COMPLETE, static_cast<int32_t>(notify),
+                 text_from(filename));
+        } else {
+            emit(TETHER_EV_TRANSFER_PROGRESS, static_cast<int32_t>(per),
+                 text_from(filename));
+        }
     }
 
     void OnNotifyPostViewImage(CrChar* filename,
@@ -812,6 +819,14 @@ int32_t tether_contents_json(char* buf, int32_t len) {
 
     std::string json = "[";
 
+    /*
+     * An empty slot answers with an error, so a failed read looks exactly like a card
+     * with nothing on it. If *no* slot answers, the difference is the whole diagnosis,
+     * so it is remembered and reported rather than swallowed.
+     */
+    bool any_slot_answered = false;
+    SCRSDK::CrError last_error = 0;
+
     /* Both card slots are worth asking about; the camera answers for empty ones. */
     for (SCRSDK::CrSlotNumber slot = SCRSDK::CrSlotNumber_Slot1;
          slot <= SCRSDK::CrSlotNumber_Slot2;
@@ -821,8 +836,10 @@ int32_t tether_contents_json(char* buf, int32_t len) {
         SCRSDK::CrError error = SCRSDK::GetRemoteTransferCapturedDateList(
             g_state.handle, slot, &dates, &date_count);
         if (error != 0 || dates == nullptr) {
+            last_error = error;
             continue;
         }
+        any_slot_answered = true;
 
         /* Ask for everything; the camera decides what "everything" is. */
         SCRSDK::CrCaptureDate any_date;
@@ -831,6 +848,12 @@ int32_t tether_contents_json(char* buf, int32_t len) {
         error = SCRSDK::GetRemoteTransferContentsInfoList(
             g_state.handle, slot, SCRSDK::CrGetContentsInfoListType_All,
             &any_date, 0, &contents, &content_count);
+
+        if (error == 0 && contents != nullptr) {
+            any_slot_answered = true;
+        } else if (error != 0) {
+            last_error = error;
+        }
 
         if (error == 0 && contents != nullptr) {
             for (CrInt32u i = 0; i < content_count; ++i) {
@@ -872,6 +895,11 @@ int32_t tether_contents_json(char* buf, int32_t len) {
     }
 
     json += "]";
+
+    if (!any_slot_answered && last_error != 0) {
+        return fail_sdk("GetRemoteTransferCapturedDateList", last_error);
+    }
+
     return write_out(buf, len, json);
 }
 

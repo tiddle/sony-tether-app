@@ -40,6 +40,26 @@ matters**. CI proved the first and said nothing about the second.
    between them. Packaging and reading the package belong in the same commit, and the
    smoke test enforces it.
 
+## The class we cannot fix, only survive
+
+The SDK is closed source. When it crashes — and unplugging a camera is the classic
+case — there is no patch for it. Worse, our design invited it: on an unplug the app
+logged the disconnection and carried on, while the live-view thread kept calling into
+a device that was no longer there, sixty times a second.
+
+Two defences, in order of how much they help:
+
+1. **Stop calling it.** The session is marked dead the moment the SDK reports a
+   disconnect or a serious error, the live-view thread exits, and every call site
+   refuses afterwards. This is cheap and it removes the invitation.
+2. **Isolate it.** Run the SDK in a child process, so a crash inside it kills the
+   helper rather than the application — which becomes "the camera helper stopped,
+   reconnect?" instead of losing the shoot. This is M3, and it is the only defence
+   that survives a genuine bug in their code.
+
+The general rule: any dependency that can take the process down should not share a
+process with work you care about.
+
 ## What is still not covered
 
 **The camera itself.** No hosted runner has one, so every camera-facing path is proven
