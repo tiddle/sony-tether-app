@@ -66,6 +66,29 @@ const CONNECT_MODES: [(i32, &str, bool, i32); 2] = [
 /// reported to connect quickly, or `remote_transfer` for the one that can also fetch
 /// files. Anything else, or nothing, means try both.
 fn connect_modes() -> Vec<(i32, &'static str, bool, i32)> {
+    let mut modes = chosen_modes();
+
+    /*
+     * How long to wait for the camera to report itself ready. The default is generous
+     * because a camera that is waking up can take a while, but a test loop that spends
+     * 25 seconds per attempt is its own problem: `TETHER_CONNECT_TIMEOUT=5` makes it
+     * short enough to try things.
+     */
+    if let Some(seconds) = std::env::var("TETHER_CONNECT_TIMEOUT")
+        .ok()
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .filter(|seconds| *seconds > 0)
+    {
+        for mode in modes.iter_mut() {
+            mode.3 = seconds;
+        }
+    }
+
+    modes
+}
+
+/// The modes to try, before any timeout is applied.
+fn chosen_modes() -> Vec<(i32, &'static str, bool, i32)> {
     match std::env::var("TETHER_CONNECTION_MODE")
         .unwrap_or_default()
         .trim()
