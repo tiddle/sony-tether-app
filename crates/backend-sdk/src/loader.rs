@@ -112,9 +112,24 @@ impl SdkLocation {
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf));
 
+        Self::locate(search_paths(env_dir, config_dir, exe_dir.as_deref()))
+    }
+
+    /// The first candidate that is an SDK directory.
+    ///
+    /// A candidate counts only if it holds a `manifest.json`. Being merely a
+    /// directory is not enough: the executable's own folder is a candidate, and in a
+    /// development build it is a directory full of build output. Treating that as an
+    /// SDK directory ended the search at the first candidate every time.
+    ///
+    /// A candidate that *does* hold a manifest is taken seriously: if it fails
+    /// validation its error is reported rather than swallowed, because a broken
+    /// `sdk/` folder next to the program is a real problem worth naming.
+    fn locate(candidates: Vec<PathBuf>) -> Result<Self, SdkLoadError> {
         let mut tried = Vec::new();
-        for candidate in search_paths(env_dir, config_dir, exe_dir.as_deref()) {
-            if candidate.is_dir() {
+
+        for candidate in candidates {
+            if candidate.is_dir() && candidate.join(MANIFEST_NAME).is_file() {
                 return Self::from_dir(candidate);
             }
             tried.push(candidate);
@@ -210,6 +225,12 @@ pub fn search_paths(
         candidates.push(dir);
     }
     if let Some(dir) = exe_dir {
+        /*
+         * The executable's own folder comes first, because that is the arrangement
+         * Sony's SDK expects: their samples always have Cr_Core.dll and CrAdapter/
+         * beside the program. Anything that works for their samples works here.
+         */
+        candidates.push(dir.to_path_buf());
         candidates.push(dir.join("sdk"));
     }
     candidates.push(PathBuf::from("sdk"));
@@ -304,6 +325,9 @@ mod tests {
             vec![
                 PathBuf::from("/from-env"),
                 PathBuf::from("/from-config"),
+                // The app's own folder first: Sony's arrangement, which their own
+                // samples rely on, and what a packaged build ships.
+                PathBuf::from("/app"),
                 PathBuf::from("/app/sdk"),
                 PathBuf::from("sdk"),
             ]
@@ -313,9 +337,50 @@ mod tests {
     #[test]
     fn missing_hints_just_drop_out_of_the_list() {
         let paths = search_paths(None, None, Some(Path::new("/app")));
-        assert_eq!(paths, vec![PathBuf::from("/app/sdk"), PathBuf::from("sdk")]);
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/app"),
+                PathBuf::from("/app/sdk"),
+                PathBuf::from("sdk")
+            ]
+        );
 
         assert_eq!(search_paths(None, None, None), vec![PathBuf::from("sdk")]);
+    }
+
+    #[test]
+    fn a_folder_without_a_manifest_is_skipped_rather_than_ending_the_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plain = tmp.path().join("app-folder");
+        let sdk = tmp.path().join("app-folder").join("sdk");
+        std::fs::create_dir_all(&sdk).unwrap();
+        std::fs::write(sdk.join("Cr_Core.dll"), b"x").unwrap();
+        write_manifest(&sdk, r#"{"schema_version":1,"files":["Cr_Core.dll"]}"#);
+
+        // The first candidate is a directory but not an SDK directory. The search
+        // has to continue past it, which is exactly what it failed to do when the
+        // executable's own folder became a candidate.
+        let found = SdkLocation::locate(vec![plain, sdk.clone()]).unwrap();
+        assert_eq!(found.dir(), sdk);
+    }
+
+    #[test]
+    fn a_broken_manifest_is_reported_rather_than_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let broken = tmp.path().join("broken");
+        let good = tmp.path().join("good");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::create_dir_all(&good).unwrap();
+        write_manifest(&broken, r#"{"schema_version":1,"files":["missing.dll"]}"#);
+        write_manifest(&good, r#"{"schema_version":1,"files":[]}"#);
+
+        // It says "SDK here", so its complaint is the useful answer even though a
+        // later candidate would have worked.
+        assert!(matches!(
+            SdkLocation::locate(vec![broken, good]),
+            Err(SdkLoadError::MissingFiles { .. })
+        ));
     }
 
     #[test]

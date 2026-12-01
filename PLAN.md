@@ -210,7 +210,29 @@ M0 is the only blocking step and the only one that needs an action outside this 
 
 Adding any of these before M4 ships is a scope change, not a detail.
 
-## 12. Two audiences, two kinds of documentation
+## 12. What proves what
+
+The failure mode of this project is not a wrong idea, it is a **clean compile**. Three
+releases in a row shipped something that built and could not run, and CI said nothing
+about it because CI tests compilation.
+
+The rules that came out of it, and the reasoning, are in
+[docs/verification.md](docs/verification.md). In short:
+
+1. CI loads the artifact it builds: `release.yml` now runs the packaged
+   `tether-app.exe --diagnose` and loads the packaged shim through the loader.
+2. Every build can explain itself. `tether-app --diagnose` is the first thing to ask
+   for when something fails.
+3. Never discard a raw reason to make a message friendlier.
+4. Match the vendor's arrangement rather than inventing a tidier one.
+5. Anything no machine has run is unverified, and is written down as such.
+6. Changes that must land together are one commit.
+
+The remaining gap is the camera. Closing it needs a self-hosted runner on the machine
+with the camera, labelled `sony-sdk`; until then camera paths are proven by hand and
+labelled unproven.
+
+## 13. Two audiences, two kinds of documentation
 
 A recurring risk on this project is writing for the wrong reader. Keep them
 apart:
@@ -222,7 +244,7 @@ apart:
 
 If a photographer-facing page needs to mention Visual Studio, CMake or Rust, the
 page is wrong and so is the packaging.
-## 13. Release checklist
+## 14. Release checklist
 
 What a release needs, in order. Items marked **blocked** cannot be done yet.
 

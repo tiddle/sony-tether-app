@@ -18,6 +18,7 @@
 //! 3. Every SDK call is serialised. The shim holds one mutex over the SDK, so
 //!    the live-view thread and the UI thread cannot overlap inside Sony's code.
 
+pub mod diagnose;
 pub mod ffi;
 pub mod loader;
 

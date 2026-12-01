@@ -1,0 +1,67 @@
+# What proves what
+
+This project has spent more time on failures that compiled cleanly than on anything
+else. Three so far:
+
+| Failure | What it looked like | What would have caught it |
+|---|---|---|
+| The shim was missing from the release | A working build, a package with no shim | Somebody looking. Now automated |
+| `LoadLibraryExW failed` | The shim was in the package and Windows would not load it | Loading the packaged shim, in CI |
+| `No camera found` with `Init` succeeding | The camera files were in `sdk/`, and the SDK expected them beside the program | Running against a camera. Nothing cheaper |
+| The packaged app found no SDK at all | A layout change shipped without the loader change that reads it | Running the packaged app, in CI |
+
+Every one of them sat in the gap between **compiles** and **loads on the machine that
+matters**. CI proved the first and said nothing about the second.
+
+## The rules
+
+1. **CI loads the artifact it builds.** `release.yml` extracts the zip and runs
+   `tether-app.exe --diagnose`, then loads the packaged shim through the loader. A
+   release that cannot find or load its own camera files now fails in the pipeline
+   instead of on somebody's desk.
+2. **Every build can explain itself.** `tether-app --diagnose` prints paths, the search
+   it performed, each required file and whether it loads, the ABI version, `Init`, and
+   enumeration with the raw reason. When a run fails, the report is the thing to ask
+   for — not the friendly message.
+3. **Never throw away a reason to make a message friendlier.** Mapping
+   `CrError_Adaptor_Create` to an empty list cost us the one detail that separated "not
+   plugged in" from "the adaptor would not start". Summarise, never discard.
+4. **Prefer the vendor's arrangement to our own tidier one.** Sony's samples put
+   `Cr_Core.dll` and `CrAdapter/` beside the executable. We put them in a subfolder
+   because it looked better organised, and the only way to find out which the SDK
+   expects was to have it fail. Matching their layout removes the question.
+5. **A vendor sample that works proves the vendor's layout, not ours.** `connect.exe`
+   succeeding told us the driver and camera were fine, and nothing about our package.
+6. **Anything no machine has run is unverified, and is written down as such.** "The
+   code compiles" is not a status. The list of what has actually been executed is in
+   the milestones, and it is short.
+7. **Changes that must land together are one change.** The layout moved into a package
+   in one commit and the loader learned to read it in another; the release shipped
+   between them. Packaging and reading the package belong in the same commit, and the
+   smoke test enforces it.
+
+## What is still not covered
+
+**The camera itself.** No hosted runner has one, so every camera-facing path is proven
+on a desk, by hand. That is why M2's camera half is written down as unproven rather
+than done.
+
+The only way to close that is a **self-hosted runner on the machine with the camera**,
+labelled `sony-sdk`. `release.yml` used to have a job for it. Reinstating it turns
+"does tethering work?" into a test that runs on every push, and that is the last thing
+between this project and releases that can be trusted without a human checking.
+
+Until then, the discipline is: make every run of a camera-facing change produce facts
+rather than another guess. That is what `--diagnose` is for.
+
+## Asking for help with a failure
+
+If the app will not work, the useful thing to send is:
+
+```
+tether-app.exe --diagnose
+```
+
+It writes `diagnose.txt` beside the executable and prints the same text. It is
+designed to keep working when nothing else does: it does not need the window, a
+camera, or a working SDK.

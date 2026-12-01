@@ -360,6 +360,38 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
         .ok_or_else(|| TetherError::Config("the shim vanished after loading".to_owned()))
 }
 
+/// Try to load one library, purely to see whether it can be loaded.
+///
+/// Windows only, where "the file is there" and "Windows will load it" are different
+/// questions and the answer to the second decides whether anything works. Returns the
+/// Windows error code when the load fails, and nothing when it succeeds. Nothing is
+/// kept loaded.
+pub fn probe_dll(path: &Path) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        windows_load::register(path.parent().unwrap_or(Path::new(".")));
+        windows_load::probe(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// A Windows error code in words.
+pub fn describe_dll_error(code: u32) -> &'static str {
+    #[cfg(windows)]
+    {
+        windows_load::describe(code)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = code;
+        ""
+    }
+}
+
 /// File name the shim must have, per platform.
 pub fn shim_file_name() -> &'static str {
     if cfg!(windows) {
@@ -599,6 +631,22 @@ impl Shim {
     pub fn shutter(&self) -> Result<()> {
         let code = unsafe { (self.shutter)() };
         self.check(code, "tether_shutter")
+    }
+
+    /// The ABI version the loaded shim reports.
+    pub fn abi_version(&self) -> i32 {
+        unsafe { (self.abi_version)() }
+    }
+
+    /// The last thing the shim recorded, fatal or not.
+    ///
+    /// Enumeration that finds nothing but is not an error still leaves a reason
+    /// here, and that reason is the difference between "not plugged in" and "the
+    /// transport adaptor would not start".
+    pub fn last_error_text(&self) -> String {
+        unsafe { CStr::from_ptr((self.last_error)()) }
+            .to_string_lossy()
+            .into_owned()
     }
 
     fn check(&self, code: i32, what: &str) -> Result<()> {

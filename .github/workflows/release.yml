@@ -120,6 +120,40 @@ jobs:
           Write-Host "the photography PC needs only this file: $exe"
           Write-Host "it does not need Rust, CMake, Visual Studio or the SDK."
 
+      # The step that would have caught two of the three failures this project has
+      # had. Compiling is not loading: everything below runs against the package that
+      # was just built, on the machine that built it, and fails the release if the
+      # packaged app cannot find and load its own camera files.
+      - name: Smoke test the package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          Expand-Archive (Get-ChildItem dist\*.zip).FullName -DestinationPath package-check
+          $root = (Get-ChildItem package-check -Directory | Select-Object -First 1).FullName
+          $app = Join-Path $root "tether-app.exe"
+
+          Write-Host "`n--- $app --diagnose"
+          $report = & $app --diagnose 2>&1 | Out-String
+          Write-Host $report
+
+          if ($report -match "not found; looked in") {
+            throw "the packaged app cannot find its own camera files: the layout and the loader disagree"
+          }
+          if ($report -notmatch "using: ") { throw "diagnostics found no SDK folder" }
+          if ($report -notmatch "shim loaded") { throw "the packaged shim did not load" }
+          if ($report -notmatch "Init: ok") { throw "the SDK did not initialise" }
+          if ($report -match "\[FAILS\]") { throw "a library beside the app will not load" }
+
+          Write-Host "package smoke test passed"
+
+      - name: Load the packaged shim through the loader
+        shell: pwsh
+        run: |
+          $root = (Get-ChildItem package-check -Directory | Select-Object -First 1).FullName
+          $env:TETHER_TEST_SDK_DIR = $root
+          cargo test -p backend-sdk --test shim_loads -- --nocapture
+
       - name: Upload the zip
         uses: actions/upload-artifact@v7
         with:

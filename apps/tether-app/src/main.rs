@@ -8,6 +8,32 @@ mod review;
 mod ui;
 
 fn main() -> eframe::Result {
+    /*
+     * Diagnostics before anything graphical. This is the command to ask someone to run
+     * when the app does not work on their machine, and it has to work even when the
+     * window will not open or the camera will never be found.
+     */
+    if std::env::args().any(|arg| arg == "--diagnose") {
+        let lines = backend_sdk::diagnose::report();
+        let text = lines.join("\n");
+
+        println!("{text}");
+
+        let written = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("diagnose.txt")))
+            .map(|path| match std::fs::write(&path, &text) {
+                Ok(()) => format!("written to {}", path.display()),
+                Err(err) => format!("could not write {}: {err}", path.display()),
+            });
+
+        match written {
+            Some(message) => println!("\n{message}"),
+            None => println!("\ncould not work out where to write diagnose.txt"),
+        }
+        return Ok(());
+    }
+
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 720.0])
