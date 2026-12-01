@@ -139,62 +139,52 @@ CI cannot run it: hosted runners have no SDK, by design.
 
 ## Running our app on Windows
 
-One command builds everything: the shim, the app, and a zip with the two side by
-side.
+**Nothing is built on the photography PC.** CI builds the release; that machine
+downloads one zip. See the README section "Installing it on the computer that takes
+the photographs".
+
+### What CI does
+
+`.github/workflows/release.yml`, job `sdk`, on a hosted Windows runner:
+
+1. Downloads Sony's Camera Remote SDK from Sony. It is never committed and never
+   cached in GitHub — it exists only in the runner's workspace for the length of the
+   build.
+2. Assembles the layout CMake wants:
+   `sdk-root\include\CRSDK` from Sony's `SimpleCli\app\CRSDK`, and `sdk-root\lib`
+   from `SimpleCli\external\crsdk`.
+3. Sets `SONY_SDK_ROOT` and runs `cargo xtask release --bundle-sdk`, which builds the
+   shim with MSVC, builds the app, assembles `sdk/`, and writes the zip.
+4. Uploads the zip, and publishes it as a GitHub Release when asked.
+
+Two things keep this within Sony's licence: the packager copies only the runtime
+files, leaving import libraries and headers behind, and the app shows the notices
+before it can be used. See [docs/licence.md](licence.md).
+
+### Building locally, for development
+
+If you do have the toolchain, on a machine with Sony's SDK:
 
 ```powershell
-$env:SONY_SDK_ROOT = "C:\sdk"
-cargo xtask release --bundle-sdk "C:\CrSDK\SimpleCli\external\crsdk"
+$env:SONY_SDK_ROOT = "C:\sdk"    # include\CRSDK and lib
+cargo xtask release --bundle-sdk "C:\sdk\lib"
 ```
 
-Unzip what lands in `dist\`, keep the folder together, run `tether-app.exe`. If
-`SONY_SDK_ROOT` is set and no shim exists yet, `release` builds one, so this is
-genuinely one command.
-
-`C:\sdk` needs two directories, both of which you already have from building Sony's
-sample:
-
-```
-C:\sdk\
-  include\CRSDK\     copy SimpleCli\app\CRSDK here
-  lib\               copy SimpleCli\external\crsdk\* here
-```
-
-`--bundle-sdk` copies Sony's runtime libraries into the zip, so the app works without
-the user installing anything. **That is a licence question, not a technical one.** For
-your own machine it is fine. For publishing it needs the answer in PLAN.md section 13.
-Leave the flag off and the package instead asks the user for `TETHER_SDK_DIR`.
-
-Every package also carries `START-HERE.txt`, written for whoever was handed the zip:
-the driver, the two camera settings, and what does and does not work yet.
-
-### Iterating on the code
-
-`cargo run -p tether-app` skips packaging, but then the app looks for `sdk/` beside
-the debug binary rather than in the package:
-
-```powershell
-cargo xtask shim
-mkdir target\debug\sdk
-copy target\shim\tether_sdk_shim.dll target\debug\sdk\
-xcopy /E /I C:\sdk\lib\* target\debug\sdk\
-```
-
-`manifest.json` must be in there too; copy it out of any package `release` produced.
+`cargo run -p tether-app` skips packaging altogether, but then the app looks for
+`sdk/` beside the debug binary rather than in the package.
 
 ### What M1 passes look like
 
 - The status line names the camera instead of saying `disconnected`.
 - The log reports `found ILCE-7M4 (...) on USB`.
 - Live view fills in. Before M2 it reports the frame size rather than the picture.
-- **Focus (half press)** and **Shoot** are enabled. They used to be disabled on an
-  untested body, which was backwards: testing is how a body stops being untested.
-- **Write properties file** writes `captures\camera-properties.json`. That file is the
-  M1 evidence: it is what turns the matrix rows from `unverified` to `verified`.
+- **Focus (half press)** and **Shoot** are enabled, and the shutter fires.
+- **Write properties file** writes `captures\camera-properties.json`, which is the
+  M1 evidence.
 
 ### What is still expected to fail
 
-- **Save last capture** and download: M2, not written yet.
+- **Save last capture** and download: M2.
 - Anything to do with wireless: M5.
 
 ## M0.5: proving the camera with Sony's own sample

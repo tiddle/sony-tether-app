@@ -107,6 +107,25 @@ gh workflow run release.yml -f build=sdk -f tag=v0.2.0 -f publish=true
 
 Both paths run the tests first, so a red build cannot reach the release page.
 
+## Installing it on the computer that takes the photographs
+
+**Nothing is built on that machine.** No Rust, no CMake, no Visual Studio, no Sony
+SDK. It downloads one zip and runs it.
+
+1. Download `tether-app-<version>-windows-x86_64.zip` from
+   [Releases](https://github.com/tiddle/sony-tether-app/releases).
+2. Unzip it somewhere permanent and keep the folder together — the app needs the
+   `sdk` folder beside it.
+3. Run `tether-app.exe`. `START-HERE.txt` in the folder repeats these steps.
+4. The first launch shows three notices, which are a condition of Sony's licence.
+   Accept them once.
+5. Install the camera driver once — [docs/windows-setup.md](docs/windows-setup.md),
+   two camera menu settings and one command.
+
+The zip already contains Sony's runtime libraries, so there is nothing else to
+fetch. Building is for development, and happens either in CI
+(`.github/workflows/release.yml`) or on a machine that has the toolchain.
+
 ## Settings
 
 The app keeps its settings in `tether.toml`.

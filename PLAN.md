@@ -175,10 +175,10 @@ CI **cannot** build or test the SDK path. Sony's licence keeps the SDK out of a 
 |---|---|---|
 | **M0** | Finish Sony developer registration. On approval, confirm the download has Windows x64 libraries, and compare firmware 6.02 against the SDK's tested-firmware list | Sony's own sample builds and runs |
 | **M0.5** | ~~On the Windows PC: install the Sony driver, set the camera to PC Remote, build Sony's `SimpleCli`, watch it talk to the camera~~ | **Done.** Sony's `connect.exe` drives the A7 IV: driver, camera settings, cable and SDK all confirmed on the real machine |
-| **M1** | **Shim written and validated against the real library.** Connect, device info, property dump, live view, half press and release are all wired. Remaining: run it against the camera, and fill in the matrix row | The property dump matches the camera's menus, live view appears, and one RAW lands on disk |
+| **M1** | Shim written and validated against the real library; CI now builds and publishes a Windows zip with the SDK inside. Remaining: run that zip against the camera, and fill in the matrix row | The property dump matches the camera's menus, live view appears, and the shutter fires |
 | **M2** | Real UI: live view texture, half press and release, download worker thread, numbered filenames, thumbnails. The Last capture tab already exists; it needs real files to display | Acceptance criteria 1–3 |
 | **M3** | Unplug and replug, camera sleep and wake, USB error recovery, settings persistence, log file | Acceptance criteria 4–5 |
-| **M4** | **Onboarding is the feature.** One installer that also installs the camera driver, no developer tools required, an in-app checklist that ticks off the camera settings as they are done, and a plain-language troubleshooting page (`docs/windows-setup.md`) | A photographer who has never opened a terminal goes from download to first tethered frame without help |
+| **M4** | **Onboarding is the feature.** The photography PC never builds anything: CI ships a zip (done). What remains is the driver install, an in-app checklist that ticks off the camera settings, and a **Get camera support** button that fetches Sony's SDK for a user who has none | A photographer who has never opened a terminal goes from download to first tethered frame without help |
 | **M5** | Wireless, and any second body. The API work is understood and written up in [docs/m1-binding.md](docs/m1-binding.md): pass authentication through `Connect`, and connect by address with `CreateCameraObjectInfoEthernetConnection` | Not committed. Nothing here can be tested without the camera, and it is worth little before M2 lands |
 
 M0 is the only blocking step and the only one that needs an action outside this repository.
@@ -229,12 +229,12 @@ What a release needs, in order. Items marked **blocked** cannot be done yet.
 | | Item | State |
 |---|---|---|
 | 1 | Version bumped in `Cargo.toml` | Manual, one line |
-| 2 | Shim built against the SDK | Automatic: `cargo xtask release` builds it when `SONY_SDK_ROOT` is set. Still untested on Windows |
+| 2 | Shim built against the SDK | **Done in CI.** A hosted Windows runner fetches Sony's SDK, builds the shim with MSVC and packages it. Verified: 10.8 MiB zip with the exe, the shim and Sony's runtime DLLs |
 | 3 | Package built: `cargo xtask release` | Works. Refuses to package without a shim unless `--allow-stub` |
 | 4 | Sony's libraries: bundled or user-supplied | **Answered.** The licence permits bundling the runtime binaries inside the application. [docs/licence.md](docs/licence.md) records the conditions |
 | 5 | Code signing certificate | Not started. Without it Windows shows a SmartScreen warning on first run, which for a photographer-facing tool is close to a failure |
 | 6 | First-run notices | **Done.** A modal shows the three notices and blocks use until accepted |
-| 7 | Tag and publish as a GitHub Release | Works, via `.github/workflows/release.yml`. The self-hosted runner produces a normal release; a hosted runner can only produce a labelled pre-release |
+| 7 | Tag and publish as a GitHub Release | Works. `gh workflow run release.yml -f build=sdk -f tag=vX.Y.Z -f publish=true` builds on a hosted runner and publishes the zip with checksums |
 | 8 | Download works, so the release is worth making | **Blocked** on M2. Today the app can connect, show live view and fire the shutter, but not fetch the file |
 
 Honest summary: the *mechanics* of publishing are done and tested. What is missing
