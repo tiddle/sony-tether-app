@@ -499,7 +499,11 @@ fn bundle_runtime(from: &Path, sdk_dir: &Path) -> Result<usize, String> {
     }
 
     let files = count(sdk_dir);
+    let skipped = count_development_files(from);
     println!("bundled {files} Sony runtime files from {}", from.display());
+    if skipped > 0 {
+        println!("left behind {skipped} development files (import libraries, headers, symbols)");
+    }
     Ok(files)
 }
 
@@ -513,12 +517,51 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
         let destination = to.join(entry.file_name());
         if source.is_dir() {
             copy_dir(&source, &destination)?;
+        } else if is_development_file(&source) {
+            // Left behind on purpose. See is_development_file.
+            continue;
         } else {
             fs::copy(&source, &destination)
                 .map_err(|err| format!("cannot copy {}: {err}", source.display()))?;
         }
     }
     Ok(())
+}
+
+/// How many files in `dir` were left behind as development files.
+fn count_development_files(dir: &Path) -> usize {
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| {
+                    if entry.path().is_dir() {
+                        count_development_files(&entry.path())
+                    } else if is_development_file(&entry.path()) {
+                        1
+                    } else {
+                        0
+                    }
+                })
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+/// True for the SDK's development surface, which must not be redistributed.
+///
+/// The licence permits incorporating the *runtime binary* libraries into an
+/// application. Import libraries, headers and debug symbols are for building
+/// against the SDK, and shipping them would be handing on the development kit
+/// rather than the runtime. Cheap to get right; see docs/licence.md.
+fn is_development_file(path: &Path) -> bool {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) => matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "lib" | "exp" | "pdb" | "h" | "hpp" | "cmake"
+        ),
+        None => false,
+    }
 }
 
 /// The first file a person should open in the package.
@@ -766,4 +809,52 @@ fn sha256_of(path: &Path) -> Result<String, String> {
         let _ = write!(text, "{byte:02x}");
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn development_files_are_left_behind() {
+        // The licence permits shipping the runtime binaries, not the build surface.
+        for name in [
+            "Cr_Core.lib",
+            "Cr_Core.exp",
+            "Cr_Core.pdb",
+            "CrTypes.h",
+            "something.hpp",
+            "enum_crsdk_hdr.cmake",
+        ] {
+            assert!(
+                is_development_file(Path::new(name)),
+                "{name} is part of the SDK's build surface and should not be bundled"
+            );
+        }
+
+        for name in [
+            "Cr_Core.dll",
+            "monitor_protocol.dll",
+            "libCr_Core.so",
+            "CrAdapter/libCr_PTP_USB.so",
+            "manifest.json",
+        ] {
+            assert!(
+                !is_development_file(Path::new(name)),
+                "{name} is needed at runtime and should be bundled"
+            );
+        }
+    }
+
+    #[test]
+    fn the_manifest_names_the_shim_first() {
+        // The loader reads the list in order and reports the first thing missing,
+        // so the shim being first makes the most useful error message.
+        let first = sony_runtime_files().first().copied().unwrap_or("");
+        assert!(!first.is_empty());
+        assert!(
+            !first.contains('/'),
+            "the first entry should be a top level file"
+        );
+    }
 }
