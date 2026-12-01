@@ -1139,6 +1139,50 @@ int32_t tether_live_view_info(int32_t* width, int32_t* height,
         report_live_view_properties();
     }
 
+    /*
+     * Read the live-view properties immediately before asking for the image size — and
+     * every time, not once at connection.
+     *
+     * This is the only difference left between Sony's working call and ours. Their
+     * `_getLiveView` does exactly this:
+     *
+     *     GetLiveViewProperties(handle, &property, &num);
+     *     ReleaseLiveViewProperties(handle, property);
+     *     GetLiveViewImageInfo(handle, &imageInfo);
+     *     bufSize = imageInfo.GetBufferSize();
+     *
+     * We read those properties once, at connect, and then asked for the size in a loop.
+     * The camera answered with a zero-byte buffer every time, for an hour of releases.
+     */
+    {
+        SCRSDK::CrLiveViewProperty* properties = nullptr;
+        CrInt32 count = 0;
+        const SCRSDK::CrError properties_error =
+            SCRSDK::GetLiveViewProperties(g_state.handle, &properties, &count);
+        if (properties != nullptr) {
+            SCRSDK::ReleaseLiveViewProperties(g_state.handle, properties);
+        }
+
+        if (properties_error != 0) {
+            /*
+             * Say it once. If this call is failing, nothing below it can work, and that
+             * is worth knowing rather than deducing from a zero-sized buffer.
+             */
+            static bool complained = false;
+            if (!complained) {
+                complained = true;
+                const char* name = error_name(properties_error);
+                const std::string message =
+                    "live view: reading the live-view properties failed with " +
+                    (name != nullptr ? std::string(name)
+                                     : std::to_string(properties_error));
+                if (g_state.notify != nullptr) {
+                    g_state.notify(g_state.user, TETHER_EV_LOG, 0, message.c_str());
+                }
+            }
+        }
+    }
+
     SCRSDK::CrImageInfo info;
     SCRSDK::CrError error = SCRSDK::GetLiveViewImageInfo(g_state.handle, &info);
     if (error != 0) {
