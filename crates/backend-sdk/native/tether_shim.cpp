@@ -890,47 +890,111 @@ int32_t tether_properties(char* buf, int32_t len) {
     return write_out(buf, len, json);
 }
 
-/// Ask the camera for the main live-view protocol, if it is not already on it.
+/// Ask the camera for the main live-view protocol.
 ///
 /// Sony's live-view sample offers `p <1(Main),2(httpLV)> - set live view protocol`, and
 /// the property has a `None` value — an application has to choose one before the camera
 /// will send anything. We never chose, and the camera answered with a zero-byte buffer.
 ///
+/// Every step is reported to the window's log. "Could not set it" with no reason is the
+/// kind of message that has cost this project days: the camera may not report the
+/// property at all, it may report it and refuse writes, or the write may fail, and those
+/// are three different problems.
+///
 /// Caller holds `g_mutex`.
-bool use_main_live_view_protocol() {
+void use_main_live_view_protocol() {
+    const auto say = [](const std::string& message) {
+        if (g_state.notify != nullptr) {
+            g_state.notify(g_state.user, TETHER_EV_LOG, 0, message.c_str());
+        }
+    };
+    const auto name_of = [](SCRSDK::CrError error) {
+        const char* name = error_name(error);
+        return name != nullptr ? std::string(name)
+                               : std::string("error ") + std::to_string(error);
+    };
+
     const CrInt32u wanted = SCRSDK::CrDeviceProperty_LiveViewProtocol;
+    SCRSDK::CrDeviceProperty property;
+    bool have_it = false;
+    std::string how;
 
-    SCRSDK::CrDeviceProperty* properties = nullptr;
-    CrInt32 count = 0;
-    SCRSDK::CrError error = SCRSDK::GetDeviceProperties(g_state.handle, &properties, &count);
-    if (error != 0 || properties == nullptr) {
-        return false;
-    }
-
-    SCRSDK::CrDeviceProperty protocol;
-    bool found = false;
-    for (CrInt32 i = 0; i < count; ++i) {
-        if (properties[i].GetCode() == wanted) {
-            protocol = properties[i];
-            found = true;
-            break;
+    /* Sony's own helper reads it selectively, so that is tried first. */
+    {
+        CrInt32u code = wanted;
+        SCRSDK::CrDeviceProperty* list = nullptr;
+        CrInt32 count = 0;
+        const SCRSDK::CrError error =
+            SCRSDK::GetSelectDeviceProperties(g_state.handle, 1, &code, &list, &count);
+        if (error == 0 && list != nullptr && count >= 1) {
+            property = list[0];
+            have_it = true;
+            how = "read selectively";
+        } else {
+            say("live-view protocol: the selective read failed with " + name_of(error));
+        }
+        if (list != nullptr) {
+            SCRSDK::ReleaseDeviceProperties(g_state.handle, list);
         }
     }
-    SCRSDK::ReleaseDeviceProperties(g_state.handle, properties);
 
-    if (!found) {
-        return false;
+    if (!have_it) {
+        SCRSDK::CrDeviceProperty* list = nullptr;
+        CrInt32 count = 0;
+        const SCRSDK::CrError error =
+            SCRSDK::GetDeviceProperties(g_state.handle, &list, &count);
+        if (error == 0 && list != nullptr) {
+            for (CrInt32 i = 0; i < count; ++i) {
+                if (list[i].GetCode() == wanted) {
+                    property = list[i];
+                    have_it = true;
+                    how = "found in the full property list";
+                    break;
+                }
+            }
+        }
+        if (list != nullptr) {
+            SCRSDK::ReleaseDeviceProperties(g_state.handle, list);
+        }
     }
 
-    if (protocol.GetCurrentValue() == SCRSDK::CrLiveViewProtocol_Main) {
-        return true;
-    }
-    if (!protocol.IsSetEnableCurrentValue()) {
-        return false;
+    if (!have_it) {
+        /*
+         * The camera does not report it. Setting it blind is worth trying: the property
+         * may exist and simply not be listed, and the alternative is no live view at all.
+         */
+        SCRSDK::CrDeviceProperty blind;
+        blind.SetCode(wanted);
+        blind.SetValueType(SCRSDK::CrDataType_UInt32);
+        blind.SetCurrentValue(SCRSDK::CrLiveViewProtocol_Main);
+
+        const SCRSDK::CrError error = SCRSDK::SetDeviceProperty(g_state.handle, &blind);
+        say(error == 0
+                ? "live-view protocol: not reported by the camera; set to Main anyway"
+                : "live-view protocol: not reported by the camera, and setting it "
+                  "blindly failed with " +
+                      name_of(error));
+        return;
     }
 
-    protocol.SetCurrentValue(SCRSDK::CrLiveViewProtocol_Main);
-    return SCRSDK::SetDeviceProperty(g_state.handle, &protocol) == 0;
+    const CrInt64u value = property.GetCurrentValue();
+    say("live-view protocol: value " + std::to_string(value) + " (" + how +
+        "), writable=" + (property.IsSetEnableCurrentValue() ? "yes" : "no"));
+
+    if (value == SCRSDK::CrLiveViewProtocol_Main) {
+        say("live-view protocol: already Main");
+        return;
+    }
+    if (!property.IsSetEnableCurrentValue()) {
+        say("live-view protocol: the camera will not accept a write, so it stays at " +
+            std::to_string(value));
+        return;
+    }
+
+    property.SetCurrentValue(SCRSDK::CrLiveViewProtocol_Main);
+    const SCRSDK::CrError error = SCRSDK::SetDeviceProperty(g_state.handle, &property);
+    say(error == 0 ? "live-view protocol: asked the camera for Main"
+                   : "live-view protocol: writing Main failed with " + name_of(error));
 }
 
 int32_t tether_live_view_status(void) {
@@ -1010,13 +1074,7 @@ int32_t tether_live_view_info(int32_t* width, int32_t* height,
     static bool protocol_chosen = false;
     if (!protocol_chosen) {
         protocol_chosen = true;
-        const bool ok = use_main_live_view_protocol();
-        std::string message =
-            ok ? "asked the camera for the main live-view protocol"
-               : "could not set the live-view protocol; live view may stay empty";
-        if (g_state.notify != nullptr) {
-            g_state.notify(g_state.user, TETHER_EV_LOG, 0, message.c_str());
-        }
+        use_main_live_view_protocol();
     }
 
     SCRSDK::CrImageInfo info;
