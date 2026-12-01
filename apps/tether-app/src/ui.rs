@@ -100,6 +100,8 @@ pub struct TetherApp {
     seen_contents: HashSet<u64>,
     /// Copies started but not finished: content id to where it is going.
     in_flight: HashMap<u64, PathBuf>,
+    /// When the current connection attempt started, for the status line.
+    connecting_since: Option<std::time::Instant>,
     /// What was already on the card when we connected has been catalogued. Those are
     /// not fetched: "fetch each photograph as it is taken" means taken, not existing.
     first_listing_done: bool,
@@ -168,6 +170,7 @@ impl TetherApp {
             config_path,
             settings_dirty: false,
             auto_download: true,
+            connecting_since: None,
             first_listing_done: false,
             listing_started: None,
             listing_attempts: 0,
@@ -465,12 +468,18 @@ impl TetherApp {
 
     fn connect(&mut self) {
         self.status = Status::Connecting;
-        let result = self.backend.connect(self.events_tx.clone());
-        match result {
-            Ok(()) => self.push_log("connect: session requested".into()),
+        self.connecting_since = Some(std::time::Instant::now());
+
+        /*
+         * Returns as soon as the attempt has started. The outcome arrives as an event,
+         * because the work talks to hardware and must not happen on this thread.
+         */
+        match self.backend.connect(self.events_tx.clone()) {
+            Ok(()) => self.push_log("connect: attempt started".into()),
             Err(err) => {
-                self.push_log(format!("connect failed: {err}"));
+                self.push_log(format!("connect could not start: {err}"));
                 self.status = Status::Failed(err.to_string());
+                self.connecting_since = None;
             }
         }
     }
@@ -556,6 +565,7 @@ impl TetherApp {
                     self.info = Some(info);
                     self.status = Status::Live;
                     self.view = View::Live;
+                    self.connecting_since = None;
 
                     // Catalogue what is already on the card, without fetching it.
                     self.first_listing_done = false;
@@ -578,6 +588,7 @@ impl TetherApp {
                     self.in_flight.clear();
                     self.transfer = None;
                     self.status = Status::Disconnected;
+                    self.connecting_since = None;
                 }
                 BackendEvent::Frame(frame) => self.last_frame = Some(frame),
                 BackendEvent::Captured(image) => {
@@ -618,6 +629,7 @@ impl TetherApp {
                 BackendEvent::Error(message) => {
                     self.push_log(format!("error: {message}"));
                     self.status = Status::Failed(message);
+                    self.connecting_since = None;
                 }
             }
         }
@@ -626,7 +638,17 @@ impl TetherApp {
     fn status_line(&self) -> (String, egui::Color32) {
         match &self.status {
             Status::Disconnected => ("disconnected".to_owned(), egui::Color32::GRAY),
-            Status::Connecting => ("connecting...".to_owned(), egui::Color32::YELLOW),
+            Status::Connecting => {
+                /*
+                 * Say how long it has been. Connecting talks to hardware, which can take
+                 * seconds, and a status line that never changes reads as a hang.
+                 */
+                let waited = self
+                    .connecting_since
+                    .map(|start| start.elapsed().as_secs())
+                    .unwrap_or(0);
+                (format!("connecting... ({waited}s)"), egui::Color32::YELLOW)
+            }
             Status::Live => match &self.info {
                 Some(info) => (
                     format!("{} connected over USB", info.model),

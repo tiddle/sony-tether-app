@@ -25,7 +25,7 @@ pub mod loader;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
 use camera_core::{
@@ -60,6 +60,14 @@ const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 /// `Init` and `Release` are process-global.
 static EVENTS: Mutex<Option<Sender<BackendEvent>>> = Mutex::new(None);
 
+/// The live-view thread's stop switch, if one is running.
+///
+/// The handle is deliberately dropped rather than kept: joining a thread that is
+/// blocked inside a closed-source call would freeze the window, and a leaked thread
+/// that is about to exit is the smaller problem. It checks [`SESSION_ALIVE`] as well,
+/// so it stops on its own when the session ends.
+static LIVE_VIEW_STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
 /// Whether the session is still usable.
 ///
 /// Cleared the moment the SDK says the camera has gone, and checked before every call
@@ -91,15 +99,7 @@ pub fn shim_file_name() -> &'static str {
 
 /// The Sony backend. One instance owns at most one camera session.
 pub struct SdkBackend {
-    info: Option<CameraInfo>,
-    worker: Option<Worker>,
     events: Option<Sender<BackendEvent>>,
-}
-
-/// The live-view thread, and the switch that stops it.
-struct Worker {
-    stop: Arc<AtomicBool>,
-    handle: JoinHandle<()>,
 }
 
 impl Default for SdkBackend {
@@ -110,11 +110,7 @@ impl Default for SdkBackend {
 
 impl SdkBackend {
     pub fn new() -> Self {
-        Self {
-            info: None,
-            worker: None,
-            events: None,
-        }
+        Self { events: None }
     }
 
     fn emit(&self, event: BackendEvent) {
@@ -132,76 +128,78 @@ impl SdkBackend {
         }
         ffi::loaded().ok_or(TetherError::NotConnected)
     }
+}
 
-    /// Start polling live view on its own thread.
-    ///
-    /// The thread exists so a slow frame can never block the UI, and so the
-    /// camera is drained even while the app is busy drawing.
-    fn start_live_view(&mut self, shim: &'static ffi::Shim, info: &CameraInfo) -> Result<()> {
-        let (width, height, buffer_size) = shim.live_view_info()?;
-        if buffer_size <= 0 || buffer_size as usize > MAX_FRAME_BYTES {
-            return Err(TetherError::Camera(format!(
-                "the camera reported a live-view buffer of {buffer_size} bytes, which is not \
-                 something we will allocate"
-            )));
-        }
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
-        let events = self.events.clone();
-        let label = info.model.clone();
-
-        let handle = thread::Builder::new()
-            .name("live-view".to_owned())
-            .spawn(move || {
-                let mut buffer = vec![0u8; buffer_size as usize];
-                let mut last_frame = u32::MAX;
-                let mut failures = 0u32;
-
-                while !flag.load(Ordering::Relaxed) && session_alive() {
-                    match shim.live_view(&mut buffer) {
-                        Ok((0, _)) => {}
-                        Ok((_size, frame_no)) if frame_no == last_frame => {}
-                        Ok((size, frame_no)) => {
-                            last_frame = frame_no;
-                            failures = 0;
-                            let pixels = buffer[..size].to_vec();
-                            let frame: FrameRef = Arc::new(LiveViewFrame {
-                                width: width as u32,
-                                height: height as u32,
-                                jpeg: pixels,
-                            });
-                            if let Some(sender) = &events {
-                                let _ = sender.send(BackendEvent::Frame(frame));
-                            }
-                        }
-                        Err(err) => {
-                            failures += 1;
-                            if failures == 1 || failures % 60 == 0 {
-                                if let Some(sender) = &events {
-                                    let _ = sender.send(BackendEvent::Log(format!(
-                                        "live view for {label}: {err}"
-                                    )));
-                                }
-                            }
-                            thread::sleep(Duration::from_millis(200));
-                        }
-                    }
-                    thread::sleep(FRAME_INTERVAL);
-                }
-            })
-            .map_err(|err| {
-                TetherError::Camera(format!("cannot start the live-view thread: {err}"))
-            })?;
-
-        self.worker = Some(Worker { stop, handle });
-        Ok(())
+/// Start polling live view on its own thread, and return once it is running.
+///
+/// The first `live_view_info` call happens here, on the caller's thread, so a camera
+/// that is not ready yet can be retried; the polling afterwards never touches the
+/// caller.
+fn spawn_live_view(
+    shim: &'static ffi::Shim,
+    info: &CameraInfo,
+    events: Sender<BackendEvent>,
+) -> Result<()> {
+    let (width, height, buffer_size) = shim.live_view_info()?;
+    if buffer_size <= 0 || buffer_size as usize > MAX_FRAME_BYTES {
+        return Err(TetherError::Camera(format!(
+            "the camera reported a live-view buffer of {buffer_size} bytes, which is not \
+             something we will allocate"
+        )));
     }
 
-    fn stop_live_view(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            worker.stop.store(true, Ordering::Relaxed);
-            let _ = worker.handle.join();
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Ok(mut slot) = LIVE_VIEW_STOP.lock() {
+        *slot = Some(Arc::clone(&stop));
+    }
+
+    let flag = Arc::clone(&stop);
+    let label = info.model.clone();
+
+    thread::Builder::new()
+        .name("live-view".to_owned())
+        .spawn(move || {
+            let mut buffer = vec![0u8; buffer_size as usize];
+            let mut last_frame = u32::MAX;
+            let mut failures = 0u32;
+
+            while !flag.load(Ordering::Relaxed) && session_alive() {
+                match shim.live_view(&mut buffer) {
+                    Ok((0, _)) => {}
+                    Ok((_size, frame_no)) if frame_no == last_frame => {}
+                    Ok((size, frame_no)) => {
+                        last_frame = frame_no;
+                        failures = 0;
+                        let pixels = buffer[..size].to_vec();
+                        let frame: FrameRef = Arc::new(LiveViewFrame {
+                            width: width as u32,
+                            height: height as u32,
+                            jpeg: pixels,
+                        });
+                        let _ = events.send(BackendEvent::Frame(frame));
+                    }
+                    Err(err) => {
+                        failures += 1;
+                        if failures == 1 || failures % 60 == 0 {
+                            let _ = events
+                                .send(BackendEvent::Log(format!("live view for {label}: {err}")));
+                        }
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                }
+                thread::sleep(FRAME_INTERVAL);
+            }
+        })
+        .map_err(|err| TetherError::Camera(format!("cannot start the live-view thread: {err}")))?;
+
+    Ok(())
+}
+
+/// Ask the live-view thread to stop. Never waits for it.
+fn stop_live_view() {
+    if let Ok(mut slot) = LIVE_VIEW_STOP.lock() {
+        if let Some(stop) = slot.take() {
+            stop.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -212,120 +210,42 @@ impl CameraBackend for SdkBackend {
     }
 
     fn connect(&mut self, events: Sender<BackendEvent>) -> Result<()> {
-        if self.info.is_some() {
+        if session_alive() {
             return Ok(());
         }
-        self.events = Some(events);
-
-        let location =
-            loader::SdkLocation::discover().map_err(|err| TetherError::Setup(err.to_string()))?;
-        let shim = ffi::load(location.dir())?;
-        shim.init()?;
-
+        self.events = Some(events.clone());
         ffi::install_event_sink(forward_event);
         if let Ok(mut slot) = EVENTS.lock() {
-            *slot = self.events.clone();
+            *slot = Some(events.clone());
         }
-
-        self.emit(BackendEvent::Log(format!(
-            "looking for cameras, up to {ENUM_TIMEOUT_SEC} seconds"
-        )));
-
-        let cameras = shim.cameras(ENUM_TIMEOUT_SEC)?;
-        let Some(camera) = cameras.first() else {
-            shim.release();
-            return Err(TetherError::Setup(
-                "No camera found.\n\
-                 1. Is any other tethering program running? Sony's sample, Imaging Edge, \
-                 Capture One, Lightroom: only one program can control a camera at a time, \
-                 and the others hold on to it until they close.\n\
-                 2. Is the USB cable connected, and is it a data cable?\n\
-                 3. On the camera: Setup > USB > USB Connection Mode > Remote Shooting.\n\
-                 4. On Windows, is Sony's camera driver installed? Without it the camera is \
-                 invisible to the SDK.\n\
-                 See docs/windows-setup.md."
-                    .to_owned(),
-            ));
-        };
-
-        self.emit(BackendEvent::Log(format!(
-            "found {} ({}) on {}",
-            camera.model, camera.name, camera.connection
-        )));
 
         /*
-         * Try the modes in turn. The first that works wins, and we remember which,
-         * because it decides whether the card can be read.
+         * Everything below talks to hardware and can block. The SDK hung for more than
+         * fifteen seconds on one machine, and doing this on the UI thread froze the
+         * window, which looks exactly like a crash — which is what it used to do.
+         *
+         * So the connection is made on its own thread, and the outcome arrives as an
+         * event: `Connected`, or `Error`. The caller is told only that it started.
          */
-        let mut connected = None;
-        let mut refusals = Vec::new();
-        for (mode, label, transfers) in CONNECT_MODES {
-            self.emit(BackendEvent::Log(format!("connecting in {label} mode")));
-            match shim.connect(camera.index, mode) {
-                Ok(()) => {
-                    SESSION_ALIVE.store(true, Ordering::Relaxed);
-                    connected = Some((label, transfers));
-                    break;
+        thread::Builder::new()
+            .name("connect".to_owned())
+            .spawn(move || {
+                if let Err(err) = connect_blocking(&events) {
+                    end_session();
+                    let _ = events.send(BackendEvent::Error(err.to_string()));
                 }
-                Err(err) => {
-                    self.emit(BackendEvent::Log(format!("{label} mode refused: {err}")));
-                    refusals.push(format!("{label}: {err}"));
-                }
-            }
-        }
+            })
+            .map_err(|err| {
+                TetherError::Camera(format!("cannot start the connect thread: {err}"))
+            })?;
 
-        let Some((label, transfers)) = connected else {
-            shim.release();
-            return Err(TetherError::Setup(format!(
-                "The camera was found but refused every connection mode.\n\n{}\n\n\
-                 Close any other tethering program and try again; if it keeps happening, \
-                 the error above names what the camera objected to.",
-                refusals.join("\n")
-            )));
-        };
-
-        self.emit(BackendEvent::Log(format!("connected in {label} mode")));
-        if !transfers {
-            self.emit(BackendEvent::Log(
-                "this mode cannot read the card, so photographs will not be fetched".to_owned(),
-            ));
-        }
-
-        let mut info = shim.connected_camera()?;
-        info.supports_transfer = transfers;
-        self.emit(BackendEvent::Connected(info.clone()));
-
-        /*
-         * Live view is only ready a moment after connecting. Try a few times
-         * rather than failing the whole connection over a slow camera.
-         */
-        let mut last_error = None;
-        for attempt in 0..10 {
-            match self.start_live_view(shim, &info) {
-                Ok(()) => {
-                    last_error = None;
-                    break;
-                }
-                Err(err) => {
-                    last_error = Some(err);
-                    thread::sleep(Duration::from_millis(200 * (attempt + 1)));
-                }
-            }
-        }
-
-        self.info = Some(info);
-        if let Some(err) = last_error {
-            self.emit(BackendEvent::Log(format!(
-                "connected, but live view is not running yet: {err}"
-            )));
-        }
         Ok(())
     }
 
     fn disconnect(&mut self) -> Result<()> {
         // Stop talking to the camera first, then dismantle the session.
         end_session();
-        self.stop_live_view();
+        stop_live_view();
 
         if let Some(shim) = ffi::loaded() {
             let _ = shim.disconnect();
@@ -335,7 +255,6 @@ impl CameraBackend for SdkBackend {
         if let Ok(mut slot) = EVENTS.lock() {
             *slot = None;
         }
-        self.info = None;
         self.emit(BackendEvent::Disconnected);
         Ok(())
     }
@@ -400,6 +319,117 @@ impl CameraBackend for SdkBackend {
         let shim = Self::live_shim()?;
         shim.properties_json()
     }
+}
+
+/// The connection itself, on its own thread.
+///
+/// Everything here can block, so the outcome reaches the app as events rather than as
+/// a return value: `Connected` on success, `Error` on failure, and `Log` lines in
+/// between so the window can say what it is doing while it does it.
+fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
+    let say = |line: String| {
+        let _ = events.send(BackendEvent::Log(line));
+    };
+
+    let location =
+        loader::SdkLocation::discover().map_err(|err| TetherError::Setup(err.to_string()))?;
+    let shim = ffi::load(location.dir())?;
+
+    say("opening the camera support".to_owned());
+    shim.init()?;
+
+    say(format!(
+        "looking for cameras, up to {ENUM_TIMEOUT_SEC} seconds"
+    ));
+    let cameras = shim.cameras(ENUM_TIMEOUT_SEC)?;
+
+    let Some(camera) = cameras.first() else {
+        shim.release();
+        return Err(TetherError::Setup(
+            "No camera found.\n\
+             1. Is any other tethering program running? Sony's sample, Imaging Edge, \
+             Capture One, Lightroom: only one program can control a camera at a time, \
+             and the others hold on to it until they close.\n\
+             2. Is the USB cable connected, and is it a data cable?\n\
+             3. On the camera: Setup > USB > USB Connection Mode > Remote Shooting.\n\
+             4. If the camera has been through a crash, switch it off and on: a wedged \
+             driver hangs exactly like this.\n\
+             See docs/windows-setup.md."
+                .to_owned(),
+        ));
+    };
+
+    say(format!(
+        "found {} ({}) on {}",
+        camera.model, camera.name, camera.connection
+    ));
+
+    /*
+     * Try the modes in turn. The first that works wins, and we remember which, because
+     * it decides whether the card can be read. Sony's own sample connects in `Remote`;
+     * `RemoteTransfer` is the one that can also fetch files.
+     */
+    let mut connected = None;
+    let mut refusals = Vec::new();
+    for (mode, label, transfers) in CONNECT_MODES {
+        say(format!("connecting in {label} mode"));
+        match shim.connect(camera.index, mode) {
+            Ok(()) => {
+                SESSION_ALIVE.store(true, Ordering::Relaxed);
+                connected = Some((label, transfers));
+                break;
+            }
+            Err(err) => {
+                say(format!("{label} mode refused: {err}"));
+                refusals.push(format!("{label}: {err}"));
+            }
+        }
+    }
+
+    let Some((label, transfers)) = connected else {
+        shim.release();
+        return Err(TetherError::Setup(format!(
+            "The camera was found but refused every connection mode.\n\n{}\n\n\
+             Close any other tethering program and try again; if it keeps happening, \
+             the error above names what the camera objected to.",
+            refusals.join("\n")
+        )));
+    };
+
+    say(format!("connected in {label} mode"));
+    if !transfers {
+        say("this mode cannot read the card, so photographs will not be fetched".to_owned());
+    }
+
+    let mut info = shim.connected_camera()?;
+    info.supports_transfer = transfers;
+    let _ = events.send(BackendEvent::Connected(info.clone()));
+
+    /*
+     * Live view is only ready a moment after connecting, so try a few times rather
+     * than failing the connection over a slow camera. This is on the connect thread,
+     * which is why the waits are allowed to be sleeps.
+     */
+    let mut last_error = None;
+    for attempt in 0..10 {
+        match spawn_live_view(shim, &info, events.clone()) {
+            Ok(()) => {
+                last_error = None;
+                break;
+            }
+            Err(err) => {
+                last_error = Some(err);
+                thread::sleep(Duration::from_millis(200 * (attempt + 1)));
+            }
+        }
+    }
+
+    match last_error {
+        Some(err) => say(format!("connected, but live view is not running: {err}")),
+        None => say("live view is running".to_owned()),
+    }
+
+    Ok(())
 }
 
 /// Turn a shim event into something the app understands.
@@ -513,24 +543,54 @@ mod tests {
     }
 
     #[test]
-    fn connecting_without_an_sdk_says_where_it_looked() {
-        // Only meaningful on a machine with no SDK directory, which is every
-        // build machine and the Windows CI runner.
+    fn connecting_without_an_sdk_reports_where_it_looked() {
+        // Only meaningful on a machine with no SDK directory, which is every build
+        // machine and the Windows CI runner.
         if sdk_status().is_ok() {
             return;
         }
 
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut backend = SdkBackend::new();
+        backend
+            .connect(sender)
+            .expect("connect should only start an attempt, not fail the caller");
+
+        // The outcome arrives as an event now, because the work is done elsewhere.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match receiver.recv_timeout(remaining) {
+                Ok(BackendEvent::Error(message)) => {
+                    assert!(
+                        message.contains("Sony SDK") || message.contains("looked in"),
+                        "the message should name the search paths, got: {message}"
+                    );
+                    break;
+                }
+                Ok(_) => continue,
+                Err(_) => panic!("no outcome arrived within ten seconds"),
+            }
+        }
+    }
+
+    #[test]
+    fn connecting_does_not_block_the_caller() {
+        // The freeze this guards against: connecting used to run the whole SDK
+        // conversation, including an eleven second retry loop, on whatever thread
+        // called it — which is the UI thread, so the window stopped drawing and
+        // looked like it had crashed.
         let (sender, _receiver) = std::sync::mpsc::channel();
         let mut backend = SdkBackend::new();
-        match backend.connect(sender) {
-            Err(TetherError::Setup(message)) => {
-                assert!(
-                    message.contains("Sony SDK") || message.contains("looked in"),
-                    "message should name the search paths, got: {message}"
-                );
-            }
-            other => panic!("expected a setup error, got {other:?}"),
-        }
+
+        let started = std::time::Instant::now();
+        let _ = backend.connect(sender);
+        let took = started.elapsed();
+
+        assert!(
+            took < std::time::Duration::from_millis(500),
+            "connect took {took:?}, which means it is doing the work itself"
+        );
     }
 
     #[test]
