@@ -42,6 +42,19 @@ Use a USB cable that carries data. Many cables in a drawer are charge-only.
 Start the app, plug the camera into the computer, and press **Connect**. The
 status line turns from `disconnected` to the camera name.
 
+## If the app stops answering
+
+A camera that has been through a crash, or through a lot of connecting and
+disconnecting, can leave its driver in a state where the camera support hangs instead
+of answering. The symptom is an app that never finishes connecting, or a diagnostic
+that stops part-way.
+
+1. Switch the camera **off and on**.
+2. Unplug the USB cable and plug it back in. A different port is worth trying, on the
+   machine itself rather than through a hub.
+3. If it still hangs, restart Windows. A wedged USB driver survives everything except
+   that.
+
 ## If it does not work
 
 | What you see | What to do |

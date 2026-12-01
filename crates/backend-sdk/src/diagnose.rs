@@ -2,17 +2,35 @@
 //!
 //! Written for the case that has cost this project the most time: the app fails on
 //! somebody else's machine, the message is friendly but uninformative, and neither
-//! side can see why. `tether-app --diagnose` produces this, and it describes rather
-//! than decides — every step is independent, and none of them can end the report.
+//! side can see why. `tether-app --diagnose` produces this.
 //!
-//! The rule it exists to enforce: never hide a raw reason behind a friendly message.
+//! Two rules it exists to enforce:
+//!
+//! 1. **Never hide a raw reason behind a friendly message.** Every step reports what
+//!    the SDK actually said, including the unavailable-looking ones.
+//! 2. **Report as it goes, not at the end.** The SDK talks to hardware and can block
+//!    or die; a report that only arrives on success says nothing when it is needed
+//!    most. Each step publishes what it has so far, so a hang names the call it hung
+//!    in.
+//!
+//! It also does as little as possible by default. `--probe-modes` asks for the
+//! thorough version, which connects and disconnects once per mode; that is exactly
+//! the sort of churn that leaves a USB driver unhappy, so it is opt-in.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
 
 use camera_core::AppConfig;
 
 use crate::{ffi, loader};
+
+/// How long any single SDK step is given before the report gives up on it.
+///
+/// The SDK talks to hardware, and hardware can block: on a machine with no camera and
+/// no driver, `EnumCameraObjects` may sit there. A diagnostic that hangs tells nobody
+/// anything.
+const STEP_BUDGET: Duration = Duration::from_secs(20);
 
 /// Everything worth knowing about this installation, as lines of text.
 pub fn report() -> Vec<String> {
@@ -69,13 +87,18 @@ pub fn report() -> Vec<String> {
     lines.push(String::new());
     lines.extend(load_report());
     lines.push(String::new());
-    lines.extend(session_report());
+    lines.extend(session_report(probe_modes_wanted()));
     lines.push(String::new());
     lines.push(
         "Note: the same information is written to diagnose.txt beside the executable.".to_owned(),
     );
 
     lines
+}
+
+/// Whether the caller asked for the thorough, disruptive version.
+fn probe_modes_wanted() -> bool {
+    std::env::args().any(|arg| arg == "--probe-modes")
 }
 
 /// Which directories were considered, and what was found in each.
@@ -113,16 +136,14 @@ fn search_report() -> Vec<String> {
             ));
             for name in &location.manifest().files {
                 let path = location.file(name);
-                let state = if path.is_file() {
-                    format!("present, {} bytes", file_size(&path))
+                if path.is_file() {
+                    lines.push(format!(
+                        "    [ok] {name} — present, {} bytes",
+                        file_size(&path)
+                    ));
                 } else {
-                    "MISSING".to_owned()
-                };
-                lines.push(format!(
-                    "    [{}] {name}",
-                    if path.is_file() { "ok" } else { "!!" }
-                ));
-                lines.push(format!("         {state}"));
+                    lines.push(format!("    [!!] {name} — MISSING"));
+                }
             }
         }
         Err(err) => lines.push(format!("using: none — {err}")),
@@ -147,9 +168,9 @@ fn load_report() -> Vec<String> {
     #[cfg(windows)]
     {
         /*
-         * Present is not loadable, and the difference cost a release: a dependency
-         * that cannot be found is reported by Windows as a bare failure, so each
-         * library is loaded here by itself and the error code named.
+         * Present is not loadable, and the difference cost a release: a dependency that
+         * cannot be found is reported by Windows as a bare failure, so each library is
+         * loaded here by itself and the error code named.
          */
         let mut libraries = vec![shim.clone()];
         libraries.push(location.dir().join("Cr_Core.dll"));
@@ -182,31 +203,19 @@ fn load_report() -> Vec<String> {
     lines.push("  (per-library probing is a Windows concern; skipped here)".to_owned());
 
     match ffi::load(location.dir()) {
-        Ok(shim) => {
-            lines.push(format!(
-                "  shim loaded, and reports ABI version {} (this build expects {})",
-                shim.abi_version(),
-                ffi::ABI_VERSION
-            ));
-        }
+        Ok(shim) => lines.push(format!(
+            "  shim loaded, and reports ABI version {} (this build expects {})",
+            shim.abi_version(),
+            ffi::ABI_VERSION
+        )),
         Err(err) => lines.push(format!("  shim could NOT be loaded: {err}")),
     }
 
     lines
 }
 
-/// How long the SDK is given before the diagnostic gives up on it.
-///
-/// The SDK talks to hardware, and hardware can block: on a machine with no camera and
-/// no driver, `EnumCameraObjects` may sit there. A diagnostic that hangs tells nobody
-/// anything, so the work runs on its own thread with a deadline. If it does not come
-/// back, that is reported — a hang is a finding, not a reason to stall.
-const SDK_BUDGET: Duration = Duration::from_secs(15);
-
-/// What the SDK says when asked to find a camera, with the deadline described above.
-fn session_report() -> Vec<String> {
-    let header = "talking to the SDK:".to_owned();
-
+/// What the SDK says, published as it goes so a hang names the step.
+fn session_report(probe_modes: bool) -> Vec<String> {
     let shim = ffi::loaded().or_else(|| {
         loader::SdkLocation::discover()
             .ok()
@@ -214,128 +223,119 @@ fn session_report() -> Vec<String> {
     });
 
     let Some(shim) = shim else {
-        return vec![header, "  skipped: the shim is not loaded".to_owned()];
+        return vec![
+            "talking to the SDK:".to_owned(),
+            "  skipped: the shim is not loaded".to_owned(),
+        ];
     };
 
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = channel();
     std::thread::spawn(move || {
-        let lines = talk_to_sdk(shim);
-        // Nothing is waiting if we already gave up.
-        let _ = sender.send(lines);
+        let mut progress = Progress {
+            lines: vec!["talking to the SDK:".to_owned()],
+            sender,
+        };
+        talk_to_sdk(shim, &mut progress, probe_modes);
+        // Dropping `progress` closes the channel, which tells the reader we finished.
     });
 
-    match receiver.recv_timeout(SDK_BUDGET) {
-        Ok(mut lines) => {
-            let mut all = vec![header];
-            all.append(&mut lines);
-            all
+    let mut latest = Vec::new();
+    let deadline = Instant::now() + STEP_BUDGET;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return hung(latest);
         }
-        Err(_) => vec![
-            header,
-            format!(
-                "  no answer within {} seconds, so this is where it stops",
-                SDK_BUDGET.as_secs()
-            ),
-            "  the SDK is stuck talking to the hardware. Common causes: no driver".to_owned(),
-            "  installed, a device in a strange state, or security software blocking".to_owned(),
-            "  the USB scan. Sony's own sample is the quickest way to tell those apart.".to_owned(),
-        ],
+
+        match receiver.recv_timeout(remaining) {
+            Ok(lines) => latest = lines,
+            Err(RecvTimeoutError::Timeout) => return hung(latest),
+            Err(RecvTimeoutError::Disconnected) => return latest,
+        }
     }
 }
 
-/// Try every connection mode, and in each one ask for live view and the card.
+/// What to print when the SDK stopped answering.
 ///
-/// Live view and card access are not guaranteed in every mode: Sony has separate
-/// modes for remote control and for media, and one that claims both. Which modes
-/// actually work on a given body is not something the documentation answers, so this
-/// asks the camera directly, in one run, instead of one guess per release.
-fn mode_probe(shim: &'static ffi::Shim, index: i32) -> Vec<String> {
-    let mut lines = vec!["testing every connection mode:".to_owned()];
-
-    for (mode, label, claims_transfer) in [
-        (ffi::mode::REMOTE_TRANSFER, "RemoteTransfer", true),
-        (ffi::mode::REMOTE, "Remote", false),
-        (ffi::mode::CONTENTS_TRANSFER, "ContentsTransfer", true),
-    ] {
-        lines.push(format!("  {label}:"));
-
-        if let Err(err) = shim.connect(index, mode) {
-            lines.push(format!("    connect: refused — {err}"));
-            continue;
-        }
-        lines.push("    connect: ok".to_owned());
-
-        match shim.live_view_info() {
-            Ok((width, height, buffer)) => {
-                lines.push(format!(
-                    "    live view: reports {width}x{height}, {buffer} bytes"
-                ));
-                if buffer > 0 {
-                    let mut frame = vec![0u8; buffer as usize];
-                    match shim.live_view(&mut frame) {
-                        Ok((size, number)) => lines.push(format!(
-                            "    live view: one frame of {size} bytes, number {number}"
-                        )),
-                        Err(err) => lines.push(format!("    live view frame: failed — {err}")),
-                    }
-                }
-            }
-            Err(err) => lines.push(format!("    live view: failed — {err}")),
-        }
-
-        match shim.contents() {
-            Ok(items) => {
-                lines.push(format!("    card: {} item(s)", items.len()));
-                for item in items.iter().take(5) {
-                    lines.push(format!(
-                        "      [{}] {} — {} bytes",
-                        item.slot,
-                        item.file_name(),
-                        item.size
-                    ));
-                }
-            }
-            Err(err) => lines.push(format!("    card: failed — {err}")),
-        }
-
-        let _ = shim.disconnect();
-        lines.push(String::new());
-        lines.push(format!(
-            "  (this mode claims to {} read the card)",
-            if claims_transfer { "be able to" } else { "not" }
-        ));
+/// The lines received so far say which step it was in, which is the whole point of
+/// publishing as we go.
+fn hung(mut latest: Vec<String>) -> Vec<String> {
+    if latest.is_empty() {
+        latest.push("talking to the SDK:".to_owned());
     }
-
-    lines
+    latest.push(format!(
+        "  STOPPED HERE: no answer to that step within {} seconds",
+        STEP_BUDGET.as_secs()
+    ));
+    latest.push(String::new());
+    latest.push("  The step above is where the SDK is stuck. In order of likelihood:".to_owned());
+    latest.push(
+        "   1. The camera needs a power cycle. A driver left in a bad state by an earlier"
+            .to_owned(),
+    );
+    latest.push(
+        "      crash or by repeated connect/disconnect cycles hangs exactly like this.".to_owned(),
+    );
+    latest.push(
+        "      Switch the camera off and on, unplug and replug the cable, and run this".to_owned(),
+    );
+    latest.push("      again. A reboot clears it too.".to_owned());
+    latest.push(
+        "   2. Another program holding the camera. Only one can, at a time: Sony's own".to_owned(),
+    );
+    latest.push("      sample keeps it until you quit it.".to_owned());
+    latest.push(
+        "   3. Security software blocking the USB scan, or a port or hub the camera".to_owned(),
+    );
+    latest.push("      dislikes. Try a port on the machine itself.".to_owned());
+    latest
 }
 
-/// The SDK work itself, run on a thread so it can be abandoned.
-fn talk_to_sdk(shim: &'static ffi::Shim) -> Vec<String> {
-    let mut lines = Vec::new();
+/// Collects the report and publishes it after every step.
+struct Progress {
+    lines: Vec<String>,
+    sender: Sender<Vec<String>>,
+}
 
+impl Progress {
+    fn say(&mut self, line: impl Into<String>) {
+        self.lines.push(line.into());
+        // A send failure only means the reader gave up.
+        let _ = self.sender.send(self.lines.clone());
+    }
+
+    fn blank(&mut self) {
+        self.say(String::new());
+    }
+}
+
+/// The SDK work itself, on a thread so it can be abandoned.
+fn talk_to_sdk(shim: &'static ffi::Shim, out: &mut Progress, probe_modes: bool) {
+    out.say("  Init: calling");
     match shim.init() {
-        Ok(()) => lines.push("  Init: ok".to_owned()),
+        Ok(()) => out.say("  Init: ok"),
         Err(err) => {
-            lines.push(format!("  Init: failed — {err}"));
-            return lines;
+            out.say(format!("  Init: failed — {err}"));
+            return;
         }
     }
 
+    out.say("  EnumCameraObjects: calling");
     let cameras = match shim.cameras(3) {
         Ok(cameras) => cameras,
         Err(err) => {
-            lines.push(format!("  EnumCameraObjects: failed — {err}"));
-            shim.release();
-            return lines;
+            out.say(format!("  EnumCameraObjects: failed — {err}"));
+            return;
         }
     };
 
-    lines.push(format!(
+    out.say(format!(
         "  EnumCameraObjects: {} camera(s) found",
         cameras.len()
     ));
     for camera in &cameras {
-        lines.push(format!(
+        out.say(format!(
             "    [{}] {} / {} on {} (usb pid {})",
             camera.index, camera.model, camera.name, camera.connection, camera.usb_pid
         ));
@@ -344,50 +344,84 @@ fn talk_to_sdk(shim: &'static ffi::Shim) -> Vec<String> {
     let Some(camera) = cameras.first() else {
         let reason = shim.last_error_text();
         if reason.trim().is_empty() {
-            lines.push(
-                "  reason: the SDK reported success with no devices, so it is not an error"
-                    .to_owned(),
-            );
-            lines.push(
-                "  it can name. The camera is absent, asleep, or held by another program."
-                    .to_owned(),
-            );
+            out.say("  reason: the SDK reported success with no devices, so it is not an error it");
+            out.say("  can name. The camera is absent, asleep, or held by another program.");
         } else {
-            lines.push(format!("  reason: {reason}"));
+            out.say(format!("  reason: {reason}"));
         }
-        lines.push(
-            "  if a camera is connected and Sony's own sample can see it, the usual cause"
-                .to_owned(),
-        );
-        lines.push("  is another program holding the device: only one can, at a time.".to_owned());
         shim.release();
-        return lines;
+        return;
     };
 
-    /*
-     * The decisive experiment, and the reason this exists: live view and card access
-     * are not guaranteed in every connection mode. Sony has separate modes for remote
-     * control and for media, and one that claims both. Which of them actually work on
-     * a given body is not something the documentation answers, so this asks the camera
-     * directly — in one run, rather than one guess per release.
-     */
-    lines.push(String::new());
-    lines.extend(mode_probe(shim, camera.index));
+    if probe_modes {
+        /*
+         * Thorough, and disruptive on purpose. Connecting and disconnecting once per
+         * mode is the sort of churn that leaves a USB driver unhappy, so it is asked
+         * for explicitly and never part of a routine report.
+         */
+        out.blank();
+        out.say("testing every connection mode (--probe-modes):");
+        for (mode, label) in [
+            (ffi::mode::REMOTE_TRANSFER, "RemoteTransfer"),
+            (ffi::mode::REMOTE, "Remote"),
+            (ffi::mode::CONTENTS_TRANSFER, "ContentsTransfer"),
+        ] {
+            out.say(format!("  {label}:"));
+            if let Err(err) = shim.connect(camera.index, mode) {
+                out.say(format!("    connect: refused — {err}"));
+                continue;
+            }
+            out.say("    connect: ok");
 
-    // Put the SDK back where we found it. Nothing depends on it after this, but
-    // leaving it initialised on the way out is the sort of thing that turns a
-    // diagnostic into a hang.
+            match shim.live_view_info() {
+                Ok((width, height, buffer)) => {
+                    out.say(format!(
+                        "    live view: reports {width}x{height}, {buffer} bytes"
+                    ));
+                    if buffer > 0 {
+                        let mut frame = vec![0u8; buffer as usize];
+                        match shim.live_view(&mut frame) {
+                            Ok((size, number)) => out.say(format!(
+                                "    live view: one frame of {size} bytes, number {number}"
+                            )),
+                            Err(err) => out.say(format!("    live view frame: failed — {err}")),
+                        }
+                    }
+                }
+                Err(err) => out.say(format!("    live view: failed — {err}")),
+            }
+
+            match shim.contents() {
+                Ok(items) => {
+                    out.say(format!("    card: {} item(s)", items.len()));
+                    for item in items.iter().take(5) {
+                        out.say(format!(
+                            "      [{}] {} — {} bytes",
+                            item.slot,
+                            item.file_name(),
+                            item.size
+                        ));
+                    }
+                }
+                Err(err) => out.say(format!("    card: failed — {err}")),
+            }
+
+            let _ = shim.disconnect();
+        }
+    }
+
+    // Put the SDK back where we found it, so a diagnostic does not leave a session
+    // half open for whatever runs next.
+    out.say("  releasing");
     shim.release();
-    lines.push("  released".to_owned());
-
-    lines
+    out.say("  released");
 }
 
 fn file_size(path: &Path) -> u64 {
     std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
 }
 
-/// Only used by the Windows probing below, which compiles elsewhere too.
+/// Only used by the Windows probing, which compiles elsewhere too.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn file_name(path: &Path) -> String {
     path.file_name()
@@ -400,15 +434,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_report_never_panics_and_says_something() {
+    fn the_report_never_fails_to_report() {
         // It has to work on a machine where nothing is installed, because that is
         // exactly when somebody will run it.
         let lines = report();
-        assert!(lines.len() > 5, "the report should describe several things");
-
         let text = lines.join("\n");
+
+        assert!(lines.len() > 5, "the report should describe several things");
         assert!(text.contains("executable:"), "{text}");
         assert!(text.contains("looking for the camera files:"), "{text}");
         assert!(text.contains("talking to the SDK:"), "{text}");
+    }
+
+    #[test]
+    fn a_hang_says_where_it_stopped() {
+        // The whole reason for publishing as we go: a report that only arrives on
+        // success is useless exactly when it is needed.
+        let lines = hung(vec![
+            "talking to the SDK:".to_owned(),
+            "  Init: ok".to_owned(),
+            "  EnumCameraObjects: calling".to_owned(),
+        ]);
+        let text = lines.join("\n");
+
+        assert!(text.contains("STOPPED HERE"), "{text}");
+        assert!(text.contains("EnumCameraObjects: calling"), "{text}");
+        assert!(text.contains("power cycle"), "{text}");
+    }
+
+    #[test]
+    fn a_hang_before_any_line_still_produces_a_report() {
+        let text = hung(Vec::new()).join("\n");
+        assert!(text.contains("talking to the SDK:"), "{text}");
+        assert!(text.contains("STOPPED HERE"), "{text}");
     }
 }
