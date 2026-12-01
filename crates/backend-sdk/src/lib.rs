@@ -47,9 +47,16 @@ const ENUM_TIMEOUT_SEC: i32 = 3;
 /// still perfectly able to shoot, so a refusal falls back to plain remote control
 /// rather than failing the connection. Sony's own sample connects in `Remote`, which
 /// is why "their sample works" never proved this mode does.
-const CONNECT_MODES: [(i32, &str, bool); 2] = [
-    (ffi::mode::REMOTE_TRANSFER, "RemoteTransfer", true),
-    (ffi::mode::REMOTE, "Remote", false),
+/// The control modes to try, best first, with how long to wait for each.
+///
+/// `RemoteTransfer` does remote control and file transfer at once, which is what a
+/// tethering app wants, and it is worth waiting for: the camera prepares a contents
+/// list before it reports ready, and on a card with photographs on it that is not
+/// instant. The fallback gets less rope, because by then we want a working session
+/// rather than the ideal one.
+const CONNECT_MODES: [(i32, &str, bool, i32); 2] = [
+    (ffi::mode::REMOTE_TRANSFER, "RemoteTransfer", true, 25),
+    (ffi::mode::REMOTE, "Remote", false, 10),
 ];
 
 /// A frame larger than this is a shim bug, not a photograph. Refusing it beats
@@ -385,9 +392,11 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
      */
     let mut connected = None;
     let mut refusals = Vec::new();
-    for (mode, label, transfers) in CONNECT_MODES {
-        say(format!("connecting in {label} mode"));
-        match shim.connect(camera.index, mode) {
+    for (mode, label, transfers, timeout_seconds) in CONNECT_MODES {
+        say(format!(
+            "connecting in {label} mode, allowing {timeout_seconds} seconds"
+        ));
+        match shim.connect(camera.index, mode, timeout_seconds) {
             Ok(()) => {
                 SESSION_ALIVE.store(true, Ordering::Relaxed);
                 connected = Some((label, transfers));
@@ -639,6 +648,20 @@ mod tests {
             CONNECT_MODES.len(),
             2,
             "two modes is a fallback, not a hunt"
+        );
+    }
+
+    #[test]
+    fn the_preferred_mode_gets_longer_than_the_fallback() {
+        // RemoteTransfer prepares a contents list before reporting ready; the fallback
+        // is there to give a working session, not to be waited on.
+        assert!(
+            CONNECT_MODES[0].3 > CONNECT_MODES[1].3,
+            "the mode worth having should be given more time"
+        );
+        assert!(
+            CONNECT_MODES.iter().all(|(_, _, _, seconds)| *seconds > 0),
+            "a zero timeout would fail every connection"
         );
     }
 

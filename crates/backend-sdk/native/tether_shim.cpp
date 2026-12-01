@@ -234,9 +234,8 @@ int32_t fail(int32_t code, const std::string& message) {
  */
 constexpr SCRSDK::CrError kErrorAdaptorCreate = 0x8703;
 
-/// How long a connection may take to become ready. Sony's sample allows three seconds;
-/// a camera waking up can take longer, and waiting is cheaper than failing.
-constexpr int kConnectTimeoutSeconds = 10;
+/// How long to wait for the camera to report itself ready when the caller does not say.
+constexpr int kDefaultConnectTimeoutSeconds = 20;
 
 /*
  * Name a few SDK error codes, because "0x00008201" tells a reader nothing and the
@@ -558,7 +557,7 @@ int32_t tether_enum_cameras(char* buf, int32_t len, int32_t timeout_sec) {
  * because nothing works until it does.
  */
 int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
-                       int32_t mode) {
+                       int32_t mode, int32_t timeout_seconds) {
     {
         std::lock_guard<std::mutex> lock(g_mutex);
 
@@ -626,22 +625,37 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
 
     {
         std::unique_lock<std::mutex> signal_lock(g_signal_mutex);
+        const int seconds =
+            timeout_seconds > 0 ? timeout_seconds : kDefaultConnectTimeoutSeconds;
         const bool ready = g_signal.wait_for(
-            signal_lock, std::chrono::seconds(kConnectTimeoutSeconds), [] {
+            signal_lock, std::chrono::seconds(seconds), [] {
                 return g_signalled_connected || g_signalled_disconnected;
             });
 
-        if (!ready) {
+        if (!ready || !g_signalled_connected) {
+            /*
+             * The attempt failed, and it has to be tidied up before anyone tries
+             * again: `Connect` was accepted, so the transport is occupied until we
+             * let it go. Leaving it half open made the next attempt fail with
+             * `CrError_Connect_FailBusy` (0x0000820B), which is a confusing way to
+             * be told "you never finished the last one".
+             */
             std::lock_guard<std::mutex> lock(g_mutex);
+            SCRSDK::Disconnect(g_state.handle);
+            SCRSDK::ReleaseDevice(g_state.handle);
+            g_state.connected = false;
+            if (g_state.callback != nullptr) {
+                delete g_state.callback;
+                g_state.callback = nullptr;
+            }
+            g_state.notify = nullptr;
+            g_state.user = nullptr;
+
             return fail(
                 TETHER_ERR_SDK,
-                "the camera accepted the connection but never reported itself ready \
-                 within 10 seconds");
-        }
-        if (!g_signalled_connected) {
-            std::lock_guard<std::mutex> lock(g_mutex);
-            return fail(TETHER_ERR_SDK,
-                        "the camera disconnected instead of becoming ready");
+                ready ? "the camera disconnected instead of becoming ready"
+                      : "the camera accepted the connection but never reported itself "
+                        "ready; the attempt was cancelled and the transport released");
         }
     }
 

@@ -367,7 +367,9 @@ fn talk_to_sdk(shim: &'static ffi::Shim, out: &mut Progress, probe_modes: bool) 
             (ffi::mode::CONTENTS_TRANSFER, "ContentsTransfer"),
         ] {
             out.say(format!("  {label}:"));
-            if let Err(err) = shim.connect(camera.index, mode) {
+            // Generous: this is the mode worth having, and it prepares a contents list
+            // before it reports ready.
+            if let Err(err) = shim.connect(camera.index, mode, 20) {
                 out.say(format!("    connect: refused — {err}"));
                 continue;
             }

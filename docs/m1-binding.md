@@ -333,6 +333,20 @@ also watches `OnDisconnected` so a camera that refuses does not cost the full wa
 Worth remembering: an API that returns success, followed by every subsequent call
 failing, is an incomplete handshake rather than a broken device.
 
+#### Two things that followed from it
+
+**A failed attempt has to be tidied up.** `Connect` having been accepted means the
+transport is occupied until it is released. The first attempt `RemoteTransfer` never
+reported ready, and the fallback then failed with `CrError_Connect_FailBusy`
+(0x0000820B) — a confusing way to be told "you never finished the last one". The shim
+now disconnects and releases the device when an attempt fails, so the next mode starts
+clean.
+
+**Modes do not all become ready at the same speed.** `RemoteTransfer` prepares a
+contents list before it reports ready, which on a card with photographs on it is not
+instant. The caller now says how long to wait, and the mode worth having is given 25
+seconds against the fallback's 10.
+
 ### Showing what the camera sends
 
 Live view frames were arriving from the very first attempt and being thrown away: the

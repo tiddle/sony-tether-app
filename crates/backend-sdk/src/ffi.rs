@@ -20,7 +20,7 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 3;
+pub const ABI_VERSION: i32 = 4;
 
 /// Largest manifest of cameras we will read. Far more than a tether rig needs.
 const ENUM_BUFFER: usize = 16 * 1024;
@@ -39,7 +39,7 @@ type AbiVersionFn = unsafe extern "C" fn() -> c_int;
 type InitFn = unsafe extern "C" fn() -> c_int;
 type ReleaseFn = unsafe extern "C" fn();
 type EnumFn = unsafe extern "C" fn(*mut c_char, c_int, c_int) -> c_int;
-type ConnectFn = unsafe extern "C" fn(c_int, EventCallback, *mut c_void, c_int) -> c_int;
+type ConnectFn = unsafe extern "C" fn(c_int, EventCallback, *mut c_void, c_int, c_int) -> c_int;
 type DisconnectFn = unsafe extern "C" fn() -> c_int;
 type DeviceInfoFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
 type PropertiesFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
@@ -499,8 +499,20 @@ impl Shim {
         })
     }
 
-    pub fn connect(&self, index: i32, mode: i32) -> Result<()> {
-        let code = unsafe { (self.connect)(index, trampoline, std::ptr::null_mut(), mode) };
+    /// Connect, waiting up to `timeout_seconds` for the camera to become ready.
+    ///
+    /// The wait is not instant and differs by mode: `RemoteTransfer` prepares a
+    /// contents list first, which on a full card takes a while.
+    pub fn connect(&self, index: i32, mode: i32, timeout_seconds: i32) -> Result<()> {
+        let code = unsafe {
+            (self.connect)(
+                index,
+                trampoline,
+                std::ptr::null_mut(),
+                mode,
+                timeout_seconds,
+            )
+        };
         self.check(code, "tether_connect")
     }
 

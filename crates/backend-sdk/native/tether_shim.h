@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 3
+#define TETHER_SHIM_ABI_VERSION 4
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -91,9 +91,16 @@ TETHER_EXPORT void tether_release(void);
 TETHER_EXPORT int32_t tether_enum_cameras(char* buf, int32_t len,
                                           int32_t timeout_sec);
 
-/* Connect to one camera from the last enumeration, in the given mode. */
+/*
+ * Connect to one camera from the last enumeration, in the given mode.
+ *
+ * `timeout_seconds` is how long to wait for the camera to report itself ready, which
+ * is not instant and differs by mode: RemoteTransfer prepares a contents list first.
+ * Waiting is cheaper than a false failure, but not free, so the caller decides.
+ */
 TETHER_EXPORT int32_t tether_connect(int32_t index, tether_event_cb cb,
-                                     void* user, int32_t mode);
+                                     void* user, int32_t mode,
+                                     int32_t timeout_seconds);
 TETHER_EXPORT int32_t tether_disconnect(void);
 
 /* JSON object describing the connected camera. */
