@@ -403,7 +403,15 @@ int32_t tether_enum_cameras(char* buf, int32_t len, int32_t timeout_sec) {
                                                              : 3));
     if (error != 0) {
         if (error == kErrorAdaptorCreate) {
-            /* No camera. Not an error worth shouting about. */
+            /*
+             * Not an error worth failing over, but not silent either: an adaptor
+             * that will not come up means "no camera found", while a successful
+             * enumeration that returns nothing means something else. Leave the
+             * reason where the caller can read it, so the two are distinguishable.
+             */
+            g_state.last_error =
+                "EnumCameraObjects found no camera: CrError_Adaptor_Create "
+                "(0x00008703), meaning the transport adaptor could not start";
             return write_out(buf, len, "[]");
         }
         return fail_sdk("EnumCameraObjects", error);

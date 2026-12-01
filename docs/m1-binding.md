@@ -318,6 +318,25 @@ The app also says which step it reached: looking for cameras, connecting in whic
 mode, connected. A report that stops mid-sequence is then diagnostic rather than
 merely bad news.
 
+### What the first camera attempt taught us
+
+The shim loaded, `Init` succeeded, and `EnumCameraObjects` returned no camera with no
+error — which reads as "not plugged in" and was not. Two things came out of it:
+
+1. **The layout mattered.** Sony's samples always have `Cr_Core.dll` and `CrAdapter/`
+   beside the executable. Ours lived in an `sdk/` subfolder. A transport adaptor that
+   cannot be loaded is indistinguishable from an absent camera at the API surface, so
+   the package now uses their arrangement.
+2. **We were hiding the reason.** `CrError_Adaptor_Create` was mapped to an empty
+   list, for a friendlier message, which threw away the one detail that separates
+   "nothing is plugged in" from "the adaptor would not start". The reason is now kept
+   and logged alongside the friendly text.
+
+Also worth keeping: if a camera is connected, `connect.exe` works and ours does not,
+the difference will be in the process, not the camera. The candidates in order are
+another program holding the device — only one can, and Sony's sample holds it until
+you type `q` — then layout, then search path.
+
 ### Still to prove
 
 Everything above is proved to compile, link and load, and the pure parts are unit

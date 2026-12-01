@@ -48,19 +48,33 @@ Plus the public headers, which live in the sample packages under `app/CRSDK/`.
 
 ## Directory layout beside our app
 
+**The camera files sit next to the executable**, not in a subfolder, because that is
+the arrangement Sony's SDK expects:
+
 ```
 tether-app.exe
-sdk/
-  manifest.json                 lists what must be present
-  tether_sdk_shim.dll           our shim, built from crates/backend-sdk/native
-  Cr_Core.dll                   Sony's libraries, however they got there
-  monitor_protocol.dll
-  monitor_protocol_pf.dll
-  CrAdapter/
-    Cr_PTP_USB.dll
-    libusb-1.0.dll
-    ...
+manifest.json                   lists what must be present
+tether_sdk_shim.dll             our shim, built from crates/backend-sdk/native
+Cr_Core.dll                     Sony's libraries, however they got there
+monitor_protocol.dll
+monitor_protocol_pf.dll
+CrAdapter/
+  Cr_PTP_USB.dll
+  libusb-1.0.dll
+  ...
 ```
+
+That flat shape cost a release to learn. The first attempt put everything in an
+`sdk/` subfolder, which is tidier and works on paper, and `EnumCameraObjects`
+returned no camera with `Init` succeeding and no error to explain it. Sony's samples
+never distinguish the cases — their CMake copies `external/crsdk/*` next to the
+executable, so `Cr_Core.dll` and `CrAdapter/` are always in the same directory as the
+program, and it is impossible to tell from outside whether `Cr_Core` finds its
+adaptors relative to its own module, the working directory, or the executable's
+folder. Rather than guess, we match their arrangement: all three answers become the
+same answer.
+
+A subfolder still works for a user-supplied SDK: see the search order below.
 
 ## `manifest.json`
 
@@ -96,8 +110,10 @@ Sony's filenames are recorded here rather than hard-coded in the source.
 1. `TETHER_SDK_DIR`, if set.
 2. `sdk_dir` in `tether.toml`. This is the one to tell a user about: it needs no
    environment variables and no installer.
-3. `sdk/` beside the executable. What an installer would create.
-4. `sdk/` in the current working directory, for development.
+3. **The executable's own folder**, if it holds a `manifest.json`. This is the
+   packaged case, and it mirrors Sony's arrangement.
+4. `sdk/` beside the executable. What an installer might create.
+5. `sdk/` in the current working directory, for development.
 
 The first path that **exists** wins. If it exists but fails validation, that error
 is reported as is, because a broken `sdk/` next to the exe is the common real

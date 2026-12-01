@@ -149,13 +149,18 @@ fn release(args: &[String]) -> Result<(), String> {
     }
 
     /*
-     * The runtime layout is one sdk/ directory holding the shim, the manifest
-     * that lists what must be present, and Sony's libraries when we are allowed
-     * to ship them.
+     * Beside the executable, not in a subfolder.
+     *
+     * Sony's samples always have Cr_Core.dll and CrAdapter/ next to the program,
+     * and Cr_Core finds its transport adaptors in a way we cannot see from outside.
+     * Our tidy `sdk/` subfolder is what the first attempt shipped, and enumeration
+     * found no camera with it, which is the one place our layout differed from
+     * theirs. Matching their arrangement costs a few files in the app folder and
+     * removes the question.
      */
     let mut bundled = 0usize;
     if let Some(shim) = &shim {
-        let sdk_dir = staging.join("sdk");
+        let sdk_dir = staging.clone();
         fs::create_dir_all(&sdk_dir)
             .map_err(|err| format!("cannot create {}: {err}", sdk_dir.display()))?;
 
@@ -202,7 +207,8 @@ fn release(args: &[String]) -> Result<(), String> {
             (false, _) => "NO - stub build",
         }
     );
-    println!("  note    see BUILD-INFO.txt inside the zip\n");
+    println!("  note    see BUILD-INFO.txt inside the zip");
+    println!("  layout  the app and the SDK files sit together, as Sony's samples do\n");
 
     if shim.is_none() {
         println!("! {STUB_WARNING}.");
@@ -622,17 +628,17 @@ fn start_here_text(version: &str, can_tether: bool) -> String {
     let _ = writeln!(text);
     let _ = writeln!(
         text,
-        "Keep the sdk folder beside the app. Move the exe on its own and it"
+        "Keep this folder together. Move the exe on its own and it will not"
     );
     let _ = writeln!(
         text,
-        "cannot find the camera support, and will say so. If that"
+        "find the camera files. If it says it cannot, the usual reason is"
     );
     let _ = writeln!(
         text,
-        "happens, open tether.toml and set sdk_dir to wherever Sony's"
+        "another program using the camera: Sony's own sample, Imaging Edge,"
     );
-    let _ = writeln!(text, "files are.");
+    let _ = writeln!(text, "Capture One or Lightroom. Only one can hold it.");
     let _ = writeln!(text);
     let _ = writeln!(text, "Working today");
     let _ = writeln!(
