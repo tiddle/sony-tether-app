@@ -100,6 +100,13 @@ pub struct TetherApp {
     seen_contents: HashSet<u64>,
     /// Copies started but not finished: content id to where it is going.
     in_flight: HashMap<u64, PathBuf>,
+    /// What was already on the card when we connected has been catalogued. Those are
+    /// not fetched: "fetch each photograph as it is taken" means taken, not existing.
+    first_listing_done: bool,
+    listing_started: Option<std::time::Instant>,
+    listing_attempts: u32,
+    /// When the shutter was last released. Used to check the card a moment later.
+    shot_at: Option<std::time::Instant>,
     /// The copy being reported on, for the progress line.
     transfer: Option<(String, u32)>,
 
@@ -161,6 +168,10 @@ impl TetherApp {
             config_path,
             settings_dirty: false,
             auto_download: true,
+            first_listing_done: false,
+            listing_started: None,
+            listing_attempts: 0,
+            shot_at: None,
             seen_contents: HashSet::new(),
             in_flight: HashMap::new(),
             transfer: None,
@@ -240,7 +251,7 @@ impl TetherApp {
     ///
     /// Called when the camera reports a change rather than on a timer: the SDK
     /// maintains the list and is told by the camera when it grows.
-    fn refresh_contents(&mut self) {
+    fn refresh_contents(&mut self, initial: bool) {
         let contents = match self.backend.list_contents() {
             Ok(contents) => contents,
             Err(err) => {
@@ -256,7 +267,12 @@ impl TetherApp {
             }
             new_items += 1;
 
-            if self.auto_download {
+            /*
+             * The first listing after connecting sees the whole card. Fetching all of it
+             * would be a nasty surprise, so existing files are catalogued and left
+             * alone; only what turns up afterwards is fetched.
+             */
+            if self.auto_download && !initial {
                 self.start_download(image);
             } else {
                 self.captures.push(CaptureRow { image, saved: None });
@@ -285,6 +301,140 @@ impl TetherApp {
                 self.captures.push(CaptureRow { image, saved: None });
             }
             Err(err) => self.push_log(format!("cannot fetch {}: {err}", image.filename_hint)),
+        }
+    }
+
+    /// A copy the camera says is finished. Believe it, but check.
+    ///
+    /// The SDK takes a directory and a file name, and it is not documented whether it
+    /// honours both. So rather than trusting our own record of where the file went,
+    /// look, and say what was actually found.
+    fn finish_transfer(&mut self, filename: &str) {
+        let expected = self
+            .in_flight
+            .iter()
+            .find(|(_, path)| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy() == filename)
+                    .unwrap_or(false)
+            })
+            .map(|(handle, path)| (*handle, path.clone()));
+
+        let Some((handle, path)) = expected else {
+            self.push_log(format!(
+                "{filename} finished, but we have no record of asking for it"
+            ));
+            return;
+        };
+        self.in_flight.remove(&handle);
+
+        let reported = self
+            .captures
+            .iter()
+            .find(|row| row.image.handle == handle)
+            .map(|row| row.image.size_bytes)
+            .unwrap_or(0);
+
+        let landed = if path.is_file() {
+            Some(path.clone())
+        } else {
+            /*
+             * The file is not where we asked for it, which means the SDK used a name or
+             * a folder of its own choosing. Rather than report a failure we cannot
+             * explain, find the newest thing in the folder and say where it went.
+             */
+            camera_core::session::newest_file(self.session.root()).inspect(|found| {
+                self.push_log(format!(
+                    "the camera put it at {} rather than {}, so it uses its own naming",
+                    found.display(),
+                    path.display()
+                ));
+            })
+        };
+
+        let Some(landed) = landed else {
+            self.push_log(format!(
+                "the camera reported {filename} as finished, but no file appeared in {}",
+                self.session.root().display()
+            ));
+            return;
+        };
+
+        // A file that is the wrong size is worse than a missing one: it looks right.
+        let on_disk = std::fs::metadata(&landed)
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        if reported > 0 && on_disk != reported {
+            self.push_log(format!(
+                "{} is {on_disk} bytes but the camera said {reported}. It may be incomplete",
+                landed.display()
+            ));
+        } else {
+            self.push_log(format!("saved {} ({on_disk} bytes)", landed.display()));
+        }
+
+        if let Some(row) = self
+            .captures
+            .iter_mut()
+            .find(|row| row.image.handle == handle)
+        {
+            row.saved = Some(landed.clone());
+        }
+        self.photo.show(Some(landed));
+        self.view = View::Review;
+    }
+
+    /// Catalogue the card shortly after connecting, without fetching any of it.
+    ///
+    /// Frame-driven rather than blocking: the contents list is not ready the instant
+    /// the connection opens, and the UI thread has better things to do than wait for
+    /// it.
+    fn pump_card_listing(&mut self) {
+        if !self.is_connected() || self.first_listing_done {
+            return;
+        }
+
+        if self.listing_attempts >= 5 {
+            self.first_listing_done = true;
+            self.push_log(
+                "could not read the card yet; new photographs will still be fetched when \
+                 the camera reports them"
+                    .to_owned(),
+            );
+            return;
+        }
+
+        let started = *self
+            .listing_started
+            .get_or_insert_with(std::time::Instant::now);
+        if started.elapsed().as_millis() < u128::from(self.listing_attempts) * 700 {
+            return;
+        }
+
+        self.listing_attempts += 1;
+        self.refresh_contents(true);
+        self.first_listing_done = true;
+    }
+
+    /// Look at the card a moment after the shutter, as a second way of noticing a new
+    /// photograph.
+    ///
+    /// The camera is supposed to tell us through its callback, and the callback is the
+    /// better path — it is instant and it does not poll. But a download that never
+    /// starts is indistinguishable from a download that failed, and two independent
+    /// ways of noticing cost almost nothing.
+    fn pump_after_shutter(&mut self) {
+        let Some(at) = self.shot_at else {
+            return;
+        };
+
+        if at.elapsed().as_millis() < 1500 {
+            return;
+        }
+        self.shot_at = None;
+
+        if self.is_connected() {
+            self.refresh_contents(false);
         }
     }
 
@@ -335,6 +485,10 @@ impl TetherApp {
     }
 
     fn shutter(&mut self, state: ButtonState) {
+        if state == ButtonState::FullPress {
+            // Remember when, so the card can be checked shortly afterwards.
+            self.shot_at = Some(std::time::Instant::now());
+        }
         if let Err(err) = self.backend.shutter(state) {
             self.push_log(format!("shutter {state:?} failed: {err}"));
         }
@@ -402,6 +556,11 @@ impl TetherApp {
                     self.info = Some(info);
                     self.status = Status::Live;
                     self.view = View::Live;
+
+                    // Catalogue what is already on the card, without fetching it.
+                    self.first_listing_done = false;
+                    self.listing_started = None;
+                    self.listing_attempts = 0;
                 }
                 BackendEvent::Disconnected => {
                     self.push_log(
@@ -430,7 +589,7 @@ impl TetherApp {
                 }
                 BackendEvent::ContentsChanged { slot, added } => {
                     self.push_log(format!("camera reports {added} new item(s) in slot {slot}"));
-                    self.refresh_contents();
+                    self.refresh_contents(false);
                 }
                 BackendEvent::DownloadProgress { filename, percent } => {
                     // Only worth a line every tenth of the way, or the log becomes
@@ -453,34 +612,7 @@ impl TetherApp {
                 }
                 BackendEvent::DownloadFinished { filename } => {
                     self.transfer = None;
-                    let finished = self
-                        .in_flight
-                        .iter()
-                        .find(|(_, path)| {
-                            path.file_name()
-                                .map(|name| name.to_string_lossy() == *filename)
-                                .unwrap_or(false)
-                        })
-                        .map(|(handle, path)| (*handle, path.clone()));
-
-                    match finished {
-                        Some((handle, path)) => {
-                            self.in_flight.remove(&handle);
-                            if let Some(row) = self
-                                .captures
-                                .iter_mut()
-                                .find(|row| row.image.handle == handle)
-                            {
-                                row.saved = Some(path.clone());
-                            }
-                            self.push_log(format!("saved {}", path.display()));
-                            self.photo.show(Some(path));
-                            self.view = View::Review;
-                        }
-                        None => {
-                            self.push_log(format!("{filename} finished, but we did not ask for it"))
-                        }
-                    }
+                    self.finish_transfer(&filename);
                 }
                 BackendEvent::Log(line) => self.push_log(line),
                 BackendEvent::Error(message) => {
@@ -875,6 +1007,9 @@ impl eframe::App for TetherApp {
             let ctx = ui.ctx().clone();
             self.show_notices(&ctx);
         }
+
+        self.pump_card_listing();
+        self.pump_after_shutter();
 
         if self.is_connected() {
             // Live view arrives on a backend thread; keep the UI polling.
