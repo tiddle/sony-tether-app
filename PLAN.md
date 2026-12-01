@@ -180,6 +180,8 @@ CI **cannot** build or test the SDK path. Sony's licence keeps the SDK out of a 
 | **M3** | Unplug and replug, camera sleep and wake, USB error recovery, settings persistence, log file | Acceptance criteria 4–5 |
 | **M4** | **Onboarding is the feature.** The photography PC never builds anything: CI ships a zip (done). What remains is the driver install, an in-app checklist that ticks off the camera settings, and a **Get camera support** button that fetches Sony's SDK for a user who has none | A photographer who has never opened a terminal goes from download to first tethered frame without help |
 | **M5** | Wireless, and any second body. The API work is understood and written up in [docs/m1-binding.md](docs/m1-binding.md): pass authentication through `Connect`, and connect by address with `CreateCameraObjectInfoEthernetConnection` | Not committed. Nothing here can be tested without the camera, and it is worth little before M2 lands |
+| **M6** | **Camera-side look controls.** Drive the camera's exposure compensation, white balance and Creative Look while tethered, so it renders a better file in the first place. Also: sidecar XMP and a hot folder, so files and adjustments arrive where the photographer already works | The camera produces the file the photographer wants, and it appears in their editor without a second step. See [docs/adjustments.md](docs/adjustments.md) |
+| **M7** | **Preview adjustments.** Non-destructive sliders — exposure, contrast, highlights and shadows, white balance, saturation, curve, sharpening, noise reduction, crop — applied to a rendered image, for choosing and showing rather than for delivery. Adjustments live in XMP; the capture is never modified | A keeper can be judged and shown on a large screen, and the same edits open in Lightroom. Scope and the RAW question: [docs/adjustments.md](docs/adjustments.md) |
 
 M0 is the only blocking step and the only one that needs an action outside this repository.
 
@@ -198,8 +200,14 @@ M0 is the only blocking step and the only one that needs an action outside this 
 ## 11. Deliberately deferred
 
 - Exposure control, focus point, bracketing, timelapse.
-- RAW preview in the Last capture tab. Sony ARW carries a JPEG preview inside the file; extracting it is a small job, but it waits until the download path works.
-- Hot folder and Lightroom or Capture One integration.
+- RAW preview in the Last capture tab. Sony ARW carries a JPEG preview inside the file;
+  extracting it is a small job, but it waits until the download path works.
+- Hot folder and Lightroom or Capture One integration — now part of M6.
+- Photo adjustments. Planned as M6 and M7 rather than deferred; the scope, the RAW
+  wall and the order worth building are in [docs/adjustments.md](docs/adjustments.md).
+- **RAW development is not deferred, it is declined.** Demosaicing, colour matrices and
+  tone curves are a multi-year project that would be worse than what photographers
+  already own. The app adjusts a rendered image and hands the RAW to their editor.
 - Wireless, even though this body supports it. Milestone M5, after USB is solid.
   The camera-side steps and the API shape are already recorded in
   [docs/m1-binding.md](docs/m1-binding.md), so starting it later means writing code,

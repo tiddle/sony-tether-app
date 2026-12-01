@@ -167,6 +167,8 @@ win over the file, because scripting and CI need them.
 | `docs/sdk-layout.md` | How the app finds Sony's SDK at runtime, and why |
 | `docs/m1-binding.md` | The SDK binding: the C ABI, call sequences, Windows traps |
 | `docs/windows-setup.md` | The photographer-facing setup page. No build tools mentioned, on purpose |
+| `docs/adjustments.md` | Photo adjustments: what is asked for, what it costs, and why raw development is declined |
+| `docs/verification.md` | What proves what, and the rules that came out of three broken releases |
 | `crates/backend-sdk/native/` | The C++ shim: the only code that touches Sony's headers |
 
 Read [PLAN.md](PLAN.md) for scope, acceptance criteria, milestones and risks.
