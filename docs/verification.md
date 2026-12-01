@@ -66,13 +66,25 @@ process with work you care about.
 on a desk, by hand. That is why M2's camera half is written down as unproven rather
 than done.
 
-The only way to close that is a **self-hosted runner on the machine with the camera**,
-labelled `sony-sdk`. `release.yml` used to have a job for it. Reinstating it turns
-"does tethering work?" into a test that runs on every push, and that is the last thing
-between this project and releases that can be trusted without a human checking.
+A self-hosted runner was considered and **ruled out, deliberately**. It would have
+tested the real hardware on every push, but it means running code from a public
+repository on a personal machine, and that trade is not wanted here. The decision is
+recorded so it does not have to be re-argued.
 
-Until then, the discipline is: make every run of a camera-facing change produce facts
-rather than another guess. That is what `--diagnose` is for.
+What that costs, stated plainly: every camera-facing change is proven by a person with
+a camera, so a mistake costs a release and a test run rather than four minutes of
+pipeline. The discipline that follows from it:
+
+1. **Batch camera-facing changes.** One release with three fixes beats three releases
+   with one each, because each release costs a download and a test.
+2. **Every release has to be worth testing**, which in practice means it carries its
+   own explanation: timings in the log, a live-view status line, a property dump, a
+   `crash.txt` for panics, and `--diagnose` for everything else.
+3. **Ask for the specific line, not the whole log.** "The Live view line" is a
+   question somebody can answer in ten seconds; "send me the log" is not.
+4. **Never spend a release on a guess.** If a cause can be read out of the code, the
+   headers, or the API reference, read it first — the deadlock, the wide-string bug and
+   the callback lifetime bug were all found that way, not by running anything.
 
 ## Asking for help with a failure
 
