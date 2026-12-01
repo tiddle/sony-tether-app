@@ -185,6 +185,8 @@ struct State {
     bool initialised = false;
     bool connected = false;
     ShimCallback* callback = nullptr;
+    /// Every callback handed to the SDK this process, freed only at release.
+    std::vector<ShimCallback*> callbacks;
     tether_event_cb notify = nullptr;
     void* user = nullptr;
 
@@ -497,10 +499,18 @@ void tether_release(void) {
         SCRSDK::ReleaseDevice(g_state.handle);
         g_state.connected = false;
     }
-    if (g_state.callback != nullptr) {
-        delete g_state.callback;
-        g_state.callback = nullptr;
+    /*
+     * Free every callback ever handed to the SDK, not just the latest one.
+     *
+     * A failed connection leaves the SDK working in the background, still holding the
+     * callback it was given, so those objects have to outlive the attempt. This is the
+     * only place they are freed.
+     */
+    for (ShimCallback* callback : g_state.callbacks) {
+        delete callback;
     }
+    g_state.callbacks.clear();
+    g_state.callback = nullptr;
     if (g_state.enumeration != nullptr) {
         g_state.enumeration->Release();
         g_state.enumeration = nullptr;
@@ -577,9 +587,18 @@ int32_t tether_enum_cameras(char* buf, int32_t len, int32_t timeout_sec) {
  */
 int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
                        int32_t mode, int32_t timeout_seconds) {
-    /* Measured across the two blocks below, and reported through the event callback. */
+    /*
+     * Measured across the two blocks below, and reported through the event callback.
+     *
+     * The callback and its user pointer are captured while the state mutex is held and
+     * used later, because the wait must not take any lock the callback thread might
+     * want: it takes the signal mutex and then the state mutex, and doing it the other
+     * way round here is a deadlock waiting to happen.
+     */
     std::chrono::steady_clock::time_point asked_at;
     std::chrono::steady_clock::time_point accepted_at;
+    tether_event_cb report_to = nullptr;
+    void* report_user = nullptr;
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -614,6 +633,7 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
     g_state.notify = cb;
     g_state.user = user;
     g_state.callback = new ShimCallback();
+    g_state.callbacks.push_back(g_state.callback);
 
     {
         std::lock_guard<std::mutex> signal_lock(g_signal_mutex);
@@ -638,6 +658,9 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
         const_cast<SCRSDK::ICrCameraObjectInfo*>(info), g_state.callback,
         &g_state.handle, control_mode, SCRSDK::CrReconnecting_ON);
     accepted_at = std::chrono::steady_clock::now();
+
+    report_to = g_state.notify;
+    report_user = g_state.user;
     if (error != 0) {
         delete g_state.callback;
         g_state.callback = nullptr;
@@ -672,15 +695,8 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
                         .count())) +
                 " ms, and the camera took " + std::to_string(waited_ms) +
                 " ms to report ready";
-            tether_event_cb notify = nullptr;
-            void* user = nullptr;
-            {
-                std::lock_guard<std::mutex> signal_lock(g_signal_mutex);
-                notify = g_state.notify;
-                user = g_state.user;
-            }
-            if (notify != nullptr) {
-                notify(user, TETHER_EV_LOG, 0, message.c_str());
+            if (report_to != nullptr) {
+                report_to(report_user, TETHER_EV_LOG, 0, message.c_str());
             }
         }
 
@@ -696,10 +712,17 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
             SCRSDK::Disconnect(g_state.handle);
             SCRSDK::ReleaseDevice(g_state.handle);
             g_state.connected = false;
-            if (g_state.callback != nullptr) {
-                delete g_state.callback;
-                g_state.callback = nullptr;
-            }
+
+            /*
+             * The callback is *not* deleted here.
+             *
+             * Connect was accepted, so the SDK is still working on it in the
+             * background, and it will call this object when it finishes — after the
+             * timeout, very possibly. Freeing it now leaves the SDK writing into freed
+             * memory, which is a crash with no explanation and no pattern. Callbacks
+             * live until `tether_release`, and there is one per attempt, so the waste
+             * is bounded.
+             */
             g_state.notify = nullptr;
             g_state.user = nullptr;
 
@@ -756,10 +779,10 @@ int32_t tether_disconnect(void) {
     SCRSDK::ReleaseDevice(g_state.handle);
     g_state.connected = false;
 
-    if (g_state.callback != nullptr) {
-        delete g_state.callback;
-        g_state.callback = nullptr;
-    }
+    /*
+     * The callback is kept, not deleted: the SDK may still call it as the session
+     * winds down. See the note in the failed-connection path.
+     */
     g_state.notify = nullptr;
     g_state.user = nullptr;
 
