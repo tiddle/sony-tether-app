@@ -151,8 +151,19 @@ jobs:
             throw "diagnose did not finish within 90 seconds"
           }
           $report = Receive-Job $job | Out-String
+
+          # The app also writes the report beside itself, and that is the copy to
+          # trust: a desktop application's stdout is not always connected to anything,
+          # which is exactly how this check once failed with an empty report.
+          $file = Join-Path $root "diagnose.txt"
+          if (Test-Path $file) { $report = Get-Content $file -Raw }
+
           Write-Host "`n--- $app --diagnose"
           Write-Host $report
+
+          if (-not $report -or $report.Trim().Length -eq 0) {
+            throw "the packaged app produced no diagnostics at all"
+          }
 
           if ($report -match "not found; looked in") {
             throw "the packaged app cannot find its own camera files: the layout and the loader disagree"

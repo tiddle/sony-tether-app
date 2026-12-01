@@ -1,13 +1,12 @@
 //! Tether app for the Sony A7 IV.
 //!
-//! No console window in a release build: it is a desktop application, and a black
-//! terminal following it around is both ugly and, when the window closes, left behind.
-//! Debug builds keep theirs, because that is where messages go while working.
+//! No console window follows the app around: it is a desktop application. The console
+//! is detached at startup instead of the binary being built without one, because
+//! `--diagnose` has to be able to print to the terminal it was run from — and a
+//! GUI-subsystem binary cannot.
 //!
-//! Because a release has no console, panics are written to `crash.txt` beside the
-//! executable. A crash nobody can read is a crash nobody can fix.
-
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Panics are also written to `crash.txt` beside the executable, because after the
+//! console is gone there is nowhere else for them to go.
 
 mod live;
 mod review;
@@ -37,8 +36,33 @@ fn log_panics_to_a_file() {
     }));
 }
 
+/// Detach from the console, so no terminal window follows a desktop application.
+///
+/// Unless the caller asked for diagnostics, in which case the terminal *is* the point
+/// and the output has to reach it.
+fn detach_console_unless_diagnosing() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn FreeConsole() -> i32;
+        }
+
+        // Diagnostics are the exception: the terminal is the point of them, so the
+        // console stays for those.
+        if !std::env::args().any(|arg| arg == "--diagnose") {
+            // Failure is fine: there may be nothing to detach from, which is the
+            // normal case when the app is launched from Explorer.
+            unsafe {
+                FreeConsole();
+            }
+        }
+    }
+}
+
 fn main() -> eframe::Result {
     log_panics_to_a_file();
+    detach_console_unless_diagnosing();
 
     /*
      * Diagnostics before anything graphical. This is the command to ask someone to run
