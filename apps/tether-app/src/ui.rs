@@ -605,6 +605,20 @@ impl TetherApp {
                     self.view = View::Live;
                     self.connecting_since = None;
 
+                    /*
+                     * Tell the camera where photographs go, as Sony's samples do straight
+                     * after connecting. The backend cannot know the session folder; the app
+                     * does, and this is the moment it becomes known.
+                     */
+                    self.session.set_root(self.folder_text.trim());
+                    match backend_sdk::set_save_info(self.session.root()) {
+                        Ok(()) => self.push_log(format!(
+                            "told the camera to save to {}",
+                            self.session.root().display()
+                        )),
+                        Err(err) => self.push_log(format!("could not set the save folder: {err}")),
+                    }
+
                     // Catalogue what is already on the card, without fetching it.
                     self.baseline_done = false;
                     self.listing_started = None;

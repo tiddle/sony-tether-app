@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 6
+#define TETHER_SHIM_ABI_VERSION 7
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -138,6 +138,15 @@ TETHER_EXPORT int32_t tether_post_view(uint8_t* buf, int32_t len,
 TETHER_EXPORT int32_t tether_pull_content(uint32_t slot, uint32_t content_id,
                                           uint32_t file_id, const char* dir,
                                           const char* name);
+
+/*
+ * Tell the camera where to put photographs.
+ *
+ * Sony's samples call this immediately after connecting, before doing anything else,
+ * and it is the one step of their sequence we had left out. Whether live view depends
+ * on it is not documented; matching a known-good sequence is cheaper than finding out.
+ */
+TETHER_EXPORT int32_t tether_set_save_info(const char* dir);
 
 /*
  * What the camera says about live view: 0 not supported, 1 supported but disabled,

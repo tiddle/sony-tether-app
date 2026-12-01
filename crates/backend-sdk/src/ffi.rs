@@ -20,7 +20,7 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 6;
+pub const ABI_VERSION: i32 = 7;
 
 /// Largest manifest of cameras we will read. Far more than a tether rig needs.
 const ENUM_BUFFER: usize = 16 * 1024;
@@ -51,6 +51,7 @@ type ContentsFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
 type PullFn = unsafe extern "C" fn(u32, u32, u32, *const c_char, *const c_char) -> c_int;
 type PostViewFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_int) -> c_int;
 type LiveViewStatusFn = unsafe extern "C" fn() -> c_int;
+type SetSaveInfoFn = unsafe extern "C" fn(*const c_char) -> c_int;
 type LastErrorFn = unsafe extern "C" fn() -> *const c_char;
 
 /// The signature the shim calls back on. `detail` is a UTF-8 C string that is
@@ -267,6 +268,7 @@ pub struct Shim {
     pull_content: PullFn,
     post_view: PostViewFn,
     live_view_status: LiveViewStatusFn,
+    set_save_info: SetSaveInfoFn,
     live_view_info: LiveViewInfoFn,
     live_view: LiveViewFn,
     focus_lock: FocusLockFn,
@@ -349,6 +351,7 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
         pull_content: fetch(&library, b"tether_pull_content\0")?,
         post_view: fetch(&library, b"tether_post_view\0")?,
         live_view_status: fetch(&library, b"tether_live_view_status\0")?,
+        set_save_info: fetch(&library, b"tether_set_save_info\0")?,
         live_view_info: fetch(&library, b"tether_live_view_info\0")?,
         live_view: fetch(&library, b"tether_live_view\0")?,
         focus_lock: fetch(&library, b"tether_focus_lock\0")?,
@@ -636,6 +639,17 @@ impl Shim {
             )
         };
         self.check(code, "tether_pull_content")
+    }
+
+    /// Tell the camera where to put photographs, as Sony's samples do straight after
+    /// connecting.
+    pub fn set_save_info(&self, dir: &Path) -> Result<()> {
+        let text = dir.to_string_lossy().to_string();
+        let dir_c = CString::new(text.as_str()).map_err(|_| {
+            TetherError::Config("the save directory contains a NUL byte".to_owned())
+        })?;
+        let code = unsafe { (self.set_save_info)(dir_c.as_ptr()) };
+        self.check(code, "tether_set_save_info")
     }
 
     /// What the camera says about live view, in words.

@@ -175,6 +175,20 @@ pub fn shutdown() {
     }
 }
 
+/// Tell the camera where to save photographs.
+///
+/// Called by the app once it knows its session folder, which the backend does not. Sony's
+/// samples do this immediately after connecting, and it is the one step of their sequence
+/// this app was missing.
+pub fn set_save_info(dir: &std::path::Path) -> Result<()> {
+    if !session_alive() {
+        return Err(TetherError::NotConnected);
+    }
+    ffi::loaded()
+        .ok_or(TetherError::NotConnected)?
+        .set_save_info(dir)
+}
+
 /// Fetch the picture of the shot just taken.
 ///
 /// A free function rather than a method, because the app calls it from a short-lived

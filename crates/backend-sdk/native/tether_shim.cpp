@@ -997,6 +997,68 @@ void use_main_live_view_protocol() {
                    : "live-view protocol: writing Main failed with " + name_of(error));
 }
 
+int32_t tether_set_save_info(const char* dir) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+
+    if (!g_state.connected) {
+        return fail(TETHER_ERR_NOT_CONNECTED, "no camera is connected");
+    }
+    if (dir == nullptr || *dir == '\0') {
+        return fail(TETHER_ERR_BAD_ARGUMENT, "no save directory given");
+    }
+
+    const std::basic_string<CrChar> wide_dir = cr_from_utf8(dir);
+    const std::basic_string<CrChar> prefix = cr_from_utf8("DSC");
+
+    const SCRSDK::CrError error = SCRSDK::SetSaveInfo(
+        g_state.handle, const_cast<CrChar*>(wide_dir.c_str()),
+        const_cast<CrChar*>(prefix.c_str()), -1 /* keep numbering */);
+    if (error != 0) {
+        return fail_sdk("SetSaveInfo", error);
+    }
+    return TETHER_OK;
+}
+
+/// Report the live-view properties this body does support, so its own view of live
+/// view is visible rather than inferred. Caller holds `g_mutex`.
+void report_live_view_properties() {
+    const auto say = [](const std::string& message) {
+        if (g_state.notify != nullptr) {
+            g_state.notify(g_state.user, TETHER_EV_LOG, 0, message.c_str());
+        }
+    };
+
+    const CrInt32u wanted[2] = {SCRSDK::CrDeviceProperty_LiveViewStatus,
+                               SCRSDK::CrDeviceProperty_LiveView_Image_Quality};
+
+    SCRSDK::CrDeviceProperty* list = nullptr;
+    CrInt32 count = 0;
+    const SCRSDK::CrError error = SCRSDK::GetDeviceProperties(g_state.handle, &list, &count);
+    if (error != 0 || list == nullptr) {
+        say("live view: could not read the properties (" +
+            std::to_string(error) + ")");
+        return;
+    }
+
+    for (CrInt32u code : wanted) {
+        bool found = false;
+        for (CrInt32 i = 0; i < count; ++i) {
+            if (list[i].GetCode() == code) {
+                say("live view: property 0x" + std::to_string(code) + " is " +
+                    std::to_string(static_cast<long long>(list[i].GetCurrentValue())) +
+                    ", writable=" + (list[i].IsSetEnableCurrentValue() ? "yes" : "no"));
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            say("live view: property 0x" + std::to_string(code) + " is not reported");
+        }
+    }
+
+    SCRSDK::ReleaseDeviceProperties(g_state.handle, list);
+}
+
 int32_t tether_live_view_status(void) {
     std::lock_guard<std::mutex> lock(g_mutex);
 
@@ -1071,10 +1133,10 @@ int32_t tether_live_view_info(int32_t* width, int32_t* height,
      * issue, and until it is set the camera has no protocol to send a picture on — which
      * is what a zero-byte buffer means.
      */
-    static bool protocol_chosen = false;
-    if (!protocol_chosen) {
-        protocol_chosen = true;
-        use_main_live_view_protocol();
+    static bool reported = false;
+    if (!reported) {
+        reported = true;
+        report_live_view_properties();
     }
 
     SCRSDK::CrImageInfo info;
