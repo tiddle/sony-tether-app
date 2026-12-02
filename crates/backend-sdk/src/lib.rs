@@ -249,6 +249,25 @@ fn probe_live_view_once(offer_bytes: usize) -> Result<String> {
 
     // Sony's samples set this before reading anything, so the probe does too. Falls back
     // to the working directory when the app has not said.
+    /*
+     * Credentials too. This path connects to whatever camera answers, and over Wi-Fi that
+     * means Access Point mode, which refuses the handshake without them — a diagnostic
+     * that cannot connect is worse than no diagnostic.
+     */
+    let credentials = CREDENTIALS
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .or_else(|| {
+            camera_core::AppConfig::load(&camera_core::AppConfig::discover_path())
+                .ok()
+                .filter(|config| !config.wireless_user.is_empty())
+                .map(|config| (config.wireless_user, config.wireless_password))
+        });
+    if let Some((user, password)) = credentials {
+        let _ = shim.set_credentials(&user, &password);
+    }
+
     let save_dir = SAVE_DIR
         .lock()
         .ok()

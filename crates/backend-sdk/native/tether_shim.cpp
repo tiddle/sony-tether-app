@@ -681,6 +681,21 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
         const SCRSDK::CrError fingerprint_error =
             SCRSDK::GetFingerprint(const_cast<SCRSDK::ICrCameraObjectInfo*>(info),
                                    fingerprint_buffer, &fingerprint_size);
+        if (fingerprint_error != 0) {
+            /*
+             * Silent until now, and it is the difference between this mode working and
+             * not: no fingerprint means the handshake cannot complete, and the only
+             * symptom would be a connection that never becomes ready.
+             */
+            const char* name = error_name(fingerprint_error);
+            g_state.last_error =
+                std::string("GetFingerprint failed with ") +
+                (name != nullptr ? name : std::to_string(fingerprint_error));
+            if (g_state.notify != nullptr) {
+                g_state.notify(g_state.user, TETHER_EV_LOG, 0,
+                               g_state.last_error.c_str());
+            }
+        }
         if (fingerprint_error == 0) {
             /*
              * Clamped. The SDK is asked for a fingerprint and reports how long it is, and
