@@ -110,6 +110,20 @@ fn chosen_modes() -> Vec<(i32, &'static str, bool, i32)> {
 /// Refusing it beats allocating until the machine swaps.
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
+/// Where photographs should be saved, remembered from before the connection.
+///
+/// Sony's samples call `SetSaveInfo` immediately after connecting and *before* anything
+/// else. The app only learns its session folder when it is built, so it tells the backend
+/// early and the connection uses it at the right moment.
+static SAVE_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// Remember where photographs should go. Safe to call at any time.
+pub fn remember_download_dir(dir: &std::path::Path) {
+    if let Ok(mut slot) = SAVE_DIR.lock() {
+        *slot = Some(dir.to_path_buf());
+    }
+}
+
 /// Where shim events are delivered. One session per process, because Sony's
 /// `Init` and `Release` are process-global.
 static EVENTS: Mutex<Option<Sender<BackendEvent>>> = Mutex::new(None);
@@ -173,6 +187,47 @@ pub fn shutdown() {
     if let Ok(mut slot) = EVENTS.lock() {
         *slot = None;
     }
+}
+
+/// Run the live-view sequence once, from nothing to a reported picture, and describe
+/// every value it produced.
+///
+/// This connects, sets the save folder, and asks for a live-view frame with a buffer of
+/// its own choosing rather than the size the camera reports. It exists because the
+/// sequence now matches Sony's sample call for call and still returns nothing, and the
+/// next question needs evidence rather than another theory.
+pub fn live_view_probe_report(offer_bytes: usize) -> Result<String> {
+    let location =
+        loader::SdkLocation::discover().map_err(|err| TetherError::Setup(err.to_string()))?;
+    let shim = ffi::load(location.dir())?;
+    shim.init()?;
+
+    let cameras = shim.cameras(ENUM_TIMEOUT_SEC)?;
+    let camera = cameras
+        .first()
+        .ok_or_else(|| TetherError::Setup("no camera found".to_owned()))?;
+
+    shim.connect(camera.index, ffi::mode::REMOTE_TRANSFER, 20)?;
+    SESSION_ALIVE.store(true, Ordering::Relaxed);
+
+    // Sony's samples set this before reading anything, so the probe does too. Falls back
+    // to the working directory when the app has not said.
+    let save_dir = SAVE_DIR
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .or_else(|| std::env::current_dir().ok());
+    if let Some(dir) = save_dir {
+        let _ = shim.set_save_info(&dir);
+    }
+
+    let report = shim.live_view_probe(offer_bytes);
+
+    let _ = shim.disconnect();
+    shim.release();
+    end_session();
+
+    report
 }
 
 /// Tell the camera where to save photographs.
@@ -585,6 +640,24 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
      * than failing the connection over a slow camera. This is on the connect thread,
      * which is why the waits are allowed to be sleeps.
      */
+    /*
+     * Tell the camera where to save, before anything reads from it.
+     *
+     * Sony's samples do this between connecting and the first live-view call. We used to
+     * do it later, from the app, once it had processed the Connected event — which is
+     * after live view has already started.
+     */
+    let save_dir = SAVE_DIR.lock().ok().and_then(|slot| slot.clone());
+    match save_dir {
+        Some(dir) => match shim.set_save_info(&dir) {
+            Ok(()) => say(format!("told the camera to save to {}", dir.display())),
+            Err(err) => {
+                say(format!("could not set the save folder: {err}"));
+            }
+        },
+        None => say("no download folder was set before connecting".to_owned()),
+    }
+
     let live_view_started = std::time::Instant::now();
     let mut last_error = None;
     // Four tries, not ten: the session is already up by now, so a live view that is

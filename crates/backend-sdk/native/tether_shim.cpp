@@ -997,6 +997,66 @@ void use_main_live_view_protocol() {
                    : "live-view protocol: writing Main failed with " + name_of(error));
 }
 
+int32_t tether_live_view_probe(uint8_t* buf, int32_t len, char* report,
+                               int32_t report_len) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+
+    if (!g_state.connected) {
+        return fail(TETHER_ERR_NOT_CONNECTED, "no camera is connected");
+    }
+
+    const auto number = [](long long value) { return std::to_string(value); };
+
+    std::string json = "{";
+
+    // 1. the live-view properties, exactly as their sample reads them
+    {
+        SCRSDK::CrLiveViewProperty* properties = nullptr;
+        CrInt32 count = 0;
+        const SCRSDK::CrError error =
+            SCRSDK::GetLiveViewProperties(g_state.handle, &properties, &count);
+        json += "\"properties_error\":" + number(error);
+        json += ",\"properties_count\":" + number(count);
+        if (properties != nullptr) {
+            SCRSDK::ReleaseLiveViewProperties(g_state.handle, properties);
+        }
+    }
+
+    // 2. the size the camera reports
+    {
+        SCRSDK::CrImageInfo info;
+        const SCRSDK::CrError error = SCRSDK::GetLiveViewImageInfo(g_state.handle, &info);
+        json += ",\"info_error\":" + number(error);
+        json += ",\"width\":" + number(info.GetWidth());
+        json += ",\"height\":" + number(info.GetHeight());
+        json += ",\"reported_buffer\":" + number(info.GetBufferSize());
+    }
+
+    // 3. ask for it anyway, with the caller's buffer rather than the reported size
+    if (buf != nullptr && len > 0) {
+        SCRSDK::CrImageDataBlock image;
+        image.SetData(reinterpret_cast<CrInt8u*>(buf));
+        image.SetSize(static_cast<CrInt32u>(len));
+
+        const SCRSDK::CrError error = SCRSDK::GetLiveViewImage(g_state.handle, &image);
+        json += ",\"image_error\":" + number(error);
+        json += ",\"image_size\":" + number(image.GetImageSize());
+
+        const CrInt8u* data = image.GetImageData();
+        json += ",\"first_bytes\":\"";
+        if (data != nullptr && image.GetImageSize() >= 4) {
+            char hex[12];
+            std::snprintf(hex, sizeof(hex), "%02x%02x%02x%02x", data[0], data[1],
+                          data[2], data[3]);
+            json += hex;
+        }
+        json += "\"";
+    }
+
+    json += "}";
+    return write_out(report, report_len, json);
+}
+
 int32_t tether_set_save_info(const char* dir) {
     std::lock_guard<std::mutex> lock(g_mutex);
 
@@ -1212,8 +1272,10 @@ int32_t tether_live_view(uint8_t* buf, int32_t len, int32_t* out_size,
     }
 
     SCRSDK::CrImageDataBlock image;
-    image.SetSize(static_cast<CrInt32u>(len));
+    // Data first, then size: the order Sony's sample uses. It should not matter, and
+    // matching a known-good call costs nothing.
     image.SetData(reinterpret_cast<CrInt8u*>(buf));
+    image.SetSize(static_cast<CrInt32u>(len));
 
     SCRSDK::CrError error = SCRSDK::GetLiveViewImage(g_state.handle, &image);
     if (error != 0) {

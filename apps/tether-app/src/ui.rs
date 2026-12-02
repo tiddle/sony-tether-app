@@ -205,6 +205,9 @@ impl TetherApp {
         if let Some(path) = &newest {
             app.push_log(format!("showing the newest capture: {}", path.display()));
         }
+        // Told to the backend before connecting, because the camera is told during the
+        // connection, before it will show anything.
+        backend_sdk::remember_download_dir(app.session.root());
         app.push_log(format!("settings: {}", app.config_path.display()));
         if let Some(problem) = config_problem {
             app.push_log(format!("settings ignored: {problem}"));
@@ -605,19 +608,12 @@ impl TetherApp {
                     self.view = View::Live;
                     self.connecting_since = None;
 
-                    /*
-                     * Tell the camera where photographs go, as Sony's samples do straight
-                     * after connecting. The backend cannot know the session folder; the app
-                     * does, and this is the moment it becomes known.
-                     */
-                    self.session.set_root(self.folder_text.trim());
-                    match backend_sdk::set_save_info(self.session.root()) {
-                        Ok(()) => self.push_log(format!(
-                            "told the camera to save to {}",
-                            self.session.root().display()
-                        )),
-                        Err(err) => self.push_log(format!("could not set the save folder: {err}")),
-                    }
+                    // The backend tells the camera during the connection, using the folder
+                    // it was given before connecting; this is only a reminder in the log.
+                    self.push_log(format!(
+                        "photographs will be saved to {}",
+                        self.session.root().display()
+                    ));
 
                     // Catalogue what is already on the card, without fetching it.
                     self.baseline_done = false;
@@ -797,6 +793,7 @@ impl TetherApp {
         ui.label("Download folder");
         if ui.text_edit_singleline(&mut self.folder_text).changed() {
             self.session.set_root(self.folder_text.trim());
+            backend_sdk::remember_download_dir(self.session.root());
             self.settings_dirty = true;
         }
 

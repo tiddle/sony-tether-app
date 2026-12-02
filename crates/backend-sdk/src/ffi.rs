@@ -20,7 +20,7 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 7;
+pub const ABI_VERSION: i32 = 8;
 
 /// Largest manifest of cameras we will read. Far more than a tether rig needs.
 const ENUM_BUFFER: usize = 16 * 1024;
@@ -52,6 +52,7 @@ type PullFn = unsafe extern "C" fn(u32, u32, u32, *const c_char, *const c_char) 
 type PostViewFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_int) -> c_int;
 type LiveViewStatusFn = unsafe extern "C" fn() -> c_int;
 type SetSaveInfoFn = unsafe extern "C" fn(*const c_char) -> c_int;
+type LiveViewProbeFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_char, c_int) -> c_int;
 type LastErrorFn = unsafe extern "C" fn() -> *const c_char;
 
 /// The signature the shim calls back on. `detail` is a UTF-8 C string that is
@@ -269,6 +270,7 @@ pub struct Shim {
     post_view: PostViewFn,
     live_view_status: LiveViewStatusFn,
     set_save_info: SetSaveInfoFn,
+    live_view_probe: LiveViewProbeFn,
     live_view_info: LiveViewInfoFn,
     live_view: LiveViewFn,
     focus_lock: FocusLockFn,
@@ -352,6 +354,7 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
         post_view: fetch(&library, b"tether_post_view\0")?,
         live_view_status: fetch(&library, b"tether_live_view_status\0")?,
         set_save_info: fetch(&library, b"tether_set_save_info\0")?,
+        live_view_probe: fetch(&library, b"tether_live_view_probe\0")?,
         live_view_info: fetch(&library, b"tether_live_view_info\0")?,
         live_view: fetch(&library, b"tether_live_view\0")?,
         focus_lock: fetch(&library, b"tether_focus_lock\0")?,
@@ -639,6 +642,29 @@ impl Shim {
             )
         };
         self.check(code, "tether_pull_content")
+    }
+
+    /// Run the whole live-view sequence once and return what it produced, as JSON.
+    ///
+    /// `offer` is how big a buffer to hand the camera, which is asked for regardless of
+    /// the size it reports: their sample gives up when that size is zero, so nobody has
+    /// tried asking anyway.
+    pub fn live_view_probe(&self, offer: usize) -> Result<String> {
+        let mut buffer = vec![0u8; offer.min(MAX_POST_VIEW_BYTES)];
+        let mut report = vec![0 as c_char; 8 * 1024];
+
+        let code = unsafe {
+            (self.live_view_probe)(
+                buffer.as_mut_ptr(),
+                buffer.len() as c_int,
+                report.as_mut_ptr(),
+                report.len() as c_int,
+            )
+        };
+        if code < 0 {
+            return Err(self.error("tether_live_view_probe"));
+        }
+        Ok(buffer_to_string(&report, code as usize))
     }
 
     /// Tell the camera where to put photographs, as Sony's samples do straight after

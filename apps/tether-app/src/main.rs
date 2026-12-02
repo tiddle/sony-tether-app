@@ -96,6 +96,28 @@ fn main() -> eframe::Result {
         std::process::exit(0);
     }
 
+    /*
+     * The live-view experiment, in one command.
+     *
+     * Connects, sets the save folder, and asks for a frame with a buffer of our own
+     * choosing rather than the size the camera reports — which their sample never tries,
+     * because it gives up when that size is zero.
+     */
+    if std::env::args().any(|arg| arg == "--live-view-test") {
+        let report = match backend_sdk::live_view_probe_report(8 * 1024 * 1024) {
+            Ok(report) => report,
+            Err(err) => format!("{{\"failed\": \"{err}\"}}"),
+        };
+
+        println!("{report}");
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(folder) = exe.parent() {
+                let _ = std::fs::write(folder.join("live-view-test.json"), format!("{report}\n"));
+            }
+        }
+        std::process::exit(0);
+    }
+
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 720.0])
@@ -110,15 +132,54 @@ fn main() -> eframe::Result {
         Box::new(|_cc| Ok(Box::new(ui::TetherApp::new()))),
     );
 
-    /*
-     * Let go of the camera before the process disappears.
-     *
-     * The SDK claims the USB device, and exiting without releasing it leaves the camera
-     * unusable to anything else — including a second run of this app — until the
-     * machine is restarted. Closing the window is how the app normally stops, so this
-     * is the line that has to run.
-     */
-    backend_sdk::shutdown();
+    match &outcome {
+        Ok(()) => {}
+        Err(err) => write_exit_note(&format!("the window closed with an error: {err}")),
+    }
 
-    outcome
+    release_the_camera();
+    std::process::exit(0);
+}
+
+/// Let go of the camera, without letting that keep the process alive.
+///
+/// The SDK claims the USB device, so exiting without releasing it leaves the camera
+/// unusable to anything else — including a second run of this app — until the machine is
+/// restarted. But the SDK is closed source and its teardown can block, and it did: the
+/// window closed while the process stayed in Task Manager, still holding the camera.
+///
+/// So the release runs on its own thread, is given two seconds, and the process leaves
+/// either way. If it had to be abandoned, that is written down, because the symptom —
+/// "the camera is stuck until I replug it" — deserves an explanation somebody can find.
+fn release_the_camera() {
+    let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&finished);
+
+    std::thread::spawn(move || {
+        backend_sdk::shutdown();
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        if finished.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    write_exit_note(
+        "the camera did not let go within two seconds. If it cannot be used again, \
+         unplug it and plug it back in.",
+    );
+}
+
+/// A note beside the executable, for the things nobody can see once the window is gone.
+fn write_exit_note(text: &str) {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(folder) = exe.parent() {
+            let _ = std::fs::write(folder.join("last-exit.txt"), format!("{text}\n"));
+        }
+    }
+    eprintln!("{text}");
 }

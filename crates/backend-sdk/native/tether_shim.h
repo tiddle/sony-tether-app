@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 7
+#define TETHER_SHIM_ABI_VERSION 8
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -138,6 +138,15 @@ TETHER_EXPORT int32_t tether_post_view(uint8_t* buf, int32_t len,
 TETHER_EXPORT int32_t tether_pull_content(uint32_t slot, uint32_t content_id,
                                           uint32_t file_id, const char* dir,
                                           const char* name);
+
+/*
+ * Run the whole live-view sequence once and report every value it produced, as JSON.
+ *
+ * `len` is the buffer to offer the camera. Their sample bails out when the reported size
+ * is zero, so nobody has ever tried asking anyway; this does.
+ */
+TETHER_EXPORT int32_t tether_live_view_probe(uint8_t* buf, int32_t len,
+                                             char* report, int32_t report_len);
 
 /*
  * Tell the camera where to put photographs.
