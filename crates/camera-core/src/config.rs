@@ -51,6 +51,17 @@ pub struct AppConfig {
     /// Prefix for capture file names, as in `capture_0001.ARW`.
     pub filename_prefix: String,
 
+    /// Wireless credentials, from the camera's
+    /// `Network > Network Option > Access Authen. Settings`. Empty for a USB connection.
+    ///
+    /// Stored in plain text, because the camera protocol has no other way to carry them
+    /// and the SDK needs them at the moment of connecting. Worth knowing: this file is
+    /// readable by anything running as you.
+    #[serde(default)]
+    pub wireless_user: String,
+    #[serde(default)]
+    pub wireless_password: String,
+
     /// Whether the log panel is shown. Remembered, because a photographer who hides it
     /// does not want it back on every launch.
     pub show_log: bool,
@@ -66,6 +77,8 @@ impl Default for AppConfig {
             sdk_dir: None,
             download_dir: None,
             filename_prefix: "capture".to_owned(),
+            wireless_user: String::new(),
+            wireless_password: String::new(),
             show_log: true,
             notices_accepted: 0,
         }
@@ -275,6 +288,35 @@ mod tests {
             ..AppConfig::default()
         };
         assert_eq!(config.resolve_prefix(), "capture");
+    }
+
+    #[test]
+    fn wireless_credentials_survive_a_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(CONFIG_FILE);
+
+        let config = AppConfig {
+            wireless_user: "sony".to_owned(),
+            wireless_password: "secret".to_owned(),
+            ..AppConfig::default()
+        };
+        config.save(&path).unwrap();
+
+        let loaded = AppConfig::load(&path).unwrap();
+        assert_eq!(loaded.wireless_user, "sony");
+        assert_eq!(loaded.wireless_password, "secret");
+    }
+
+    #[test]
+    fn an_older_settings_file_still_loads() {
+        // Written before wireless existed: no keys for it, and it must not fail.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(CONFIG_FILE);
+        std::fs::write(&path, "filename_prefix = \"shoot\"\n").unwrap();
+
+        let config = AppConfig::load(&path).unwrap();
+        assert_eq!(config.filename_prefix, "shoot");
+        assert!(config.wireless_user.is_empty());
     }
 
     #[test]

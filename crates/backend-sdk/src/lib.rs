@@ -117,6 +117,19 @@ const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 /// early and the connection uses it at the right moment.
 static SAVE_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
+/// Wireless credentials, remembered from before the connection.
+///
+/// Wi-Fi Access Point mode has SSH access authentication on by default, and the camera
+/// will not finish a connection without it.
+static CREDENTIALS: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// Remember the wireless credentials. Safe to call at any time.
+pub fn remember_credentials(user_id: &str, password: &str) {
+    if let Ok(mut slot) = CREDENTIALS.lock() {
+        *slot = Some((user_id.to_owned(), password.to_owned()));
+    }
+}
+
 /// Remember where photographs should go. Safe to call at any time.
 pub fn remember_download_dir(dir: &std::path::Path) {
     if let Ok(mut slot) = SAVE_DIR.lock() {
@@ -586,6 +599,20 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
     let location =
         loader::SdkLocation::discover().map_err(|err| TetherError::Setup(err.to_string()))?;
     let shim = ffi::load(location.dir())?;
+
+    // Handed over before connecting: a wireless camera wants them during the handshake,
+    // and there is no second chance once it has refused.
+    if let Ok(slot) = CREDENTIALS.lock() {
+        if let Some((user, password)) = slot.as_ref() {
+            match shim.set_credentials(user, password) {
+                Ok(()) if !user.is_empty() => {
+                    say(format!("using the wireless credentials for {user}"));
+                }
+                Ok(()) => {}
+                Err(err) => say(format!("could not pass the credentials: {err}")),
+            }
+        }
+    }
 
     say("opening the camera support".to_owned());
     shim.init()?;

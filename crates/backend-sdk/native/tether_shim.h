@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 8
+#define TETHER_SHIM_ABI_VERSION 9
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -138,6 +138,17 @@ TETHER_EXPORT int32_t tether_post_view(uint8_t* buf, int32_t len,
 TETHER_EXPORT int32_t tether_pull_content(uint32_t slot, uint32_t content_id,
                                           uint32_t file_id, const char* dir,
                                           const char* name);
+
+/*
+ * Credentials for a wireless camera.
+ *
+ * Wi-Fi Access Point mode has SSH access authentication on by default, and the camera
+ * will not finish a connection without it. Find them on the camera under
+ * `Network > Network Option > Access Authen. Settings`. Empty strings mean none, which is
+ * what a USB connection wants.
+ */
+TETHER_EXPORT int32_t tether_set_credentials(const char* user_id,
+                                             const char* password);
 
 /*
  * Run the whole live-view sequence once and report every value it produced, as JSON.

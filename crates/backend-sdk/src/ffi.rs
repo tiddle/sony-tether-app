@@ -20,7 +20,7 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 8;
+pub const ABI_VERSION: i32 = 9;
 
 /// Largest manifest of cameras we will read. Far more than a tether rig needs.
 const ENUM_BUFFER: usize = 16 * 1024;
@@ -52,6 +52,7 @@ type PullFn = unsafe extern "C" fn(u32, u32, u32, *const c_char, *const c_char) 
 type PostViewFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_int) -> c_int;
 type LiveViewStatusFn = unsafe extern "C" fn() -> c_int;
 type SetSaveInfoFn = unsafe extern "C" fn(*const c_char) -> c_int;
+type SetCredentialsFn = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
 type LiveViewProbeFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_char, c_int) -> c_int;
 type LastErrorFn = unsafe extern "C" fn() -> *const c_char;
 
@@ -271,6 +272,7 @@ pub struct Shim {
     live_view_status: LiveViewStatusFn,
     set_save_info: SetSaveInfoFn,
     live_view_probe: LiveViewProbeFn,
+    set_credentials: SetCredentialsFn,
     live_view_info: LiveViewInfoFn,
     live_view: LiveViewFn,
     focus_lock: FocusLockFn,
@@ -355,6 +357,7 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
         live_view_status: fetch(&library, b"tether_live_view_status\0")?,
         set_save_info: fetch(&library, b"tether_set_save_info\0")?,
         live_view_probe: fetch(&library, b"tether_live_view_probe\0")?,
+        set_credentials: fetch(&library, b"tether_set_credentials\0")?,
         live_view_info: fetch(&library, b"tether_live_view_info\0")?,
         live_view: fetch(&library, b"tether_live_view\0")?,
         focus_lock: fetch(&library, b"tether_focus_lock\0")?,
@@ -642,6 +645,17 @@ impl Shim {
             )
         };
         self.check(code, "tether_pull_content")
+    }
+
+    /// Credentials for a wireless camera. Empty strings mean none, which is USB.
+    pub fn set_credentials(&self, user_id: &str, password: &str) -> Result<()> {
+        let user = CString::new(user_id)
+            .map_err(|_| TetherError::Config("the user name contains a NUL byte".to_owned()))?;
+        let secret = CString::new(password)
+            .map_err(|_| TetherError::Config("the password contains a NUL byte".to_owned()))?;
+
+        let code = unsafe { (self.set_credentials)(user.as_ptr(), secret.as_ptr()) };
+        self.check(code, "tether_set_credentials")
     }
 
     /// Run the whole live-view sequence once and return what it produced, as JSON.

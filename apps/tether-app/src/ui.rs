@@ -73,6 +73,12 @@ pub struct TetherApp {
     folder_text: String,
     prefix_text: String,
 
+    /// Wireless credentials as edited on screen.
+    wireless_user_text: String,
+    wireless_password_text: String,
+    /// The shot, filling the window, with everything else out of the way.
+    full_screen: bool,
+
     /// Whether the log panel is on screen. Persisted, because somebody who hides it
     /// does not want it back on every launch.
     show_log: bool,
@@ -136,6 +142,8 @@ impl TetherApp {
             .and_then(|exe| exe.parent().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
         let show_log_setting = config.show_log;
+        let wireless_user = config.wireless_user.clone();
+        let wireless_password = config.wireless_password.clone();
         let root = config.resolve_download_dir(&exe_dir);
         let prefix = config.resolve_prefix();
 
@@ -154,6 +162,9 @@ impl TetherApp {
             config_path,
             settings_dirty: false,
             auto_download: true,
+            wireless_user_text: wireless_user,
+            wireless_password_text: wireless_password,
+            full_screen: false,
             show_log: show_log_setting,
             connecting_since: None,
             baseline_done: false,
@@ -180,6 +191,7 @@ impl TetherApp {
         // Told to the backend before connecting, because the camera is told during the
         // connection, before it will show anything.
         backend_sdk::remember_download_dir(app.session.root());
+        backend_sdk::remember_credentials(&app.config.wireless_user, &app.config.wireless_password);
         app.push_log(format!("settings: {}", app.config_path.display()));
         if let Some(problem) = config_problem {
             app.push_log(format!("settings ignored: {problem}"));
@@ -880,6 +892,40 @@ impl TetherApp {
 
         ui.add_space(8.0);
         ui.separator();
+        ui.heading("Wireless");
+        ui.label("Camera access user name");
+        let user_changed = ui
+            .text_edit_singleline(&mut self.wireless_user_text)
+            .changed();
+        ui.label("Camera access password");
+        let password_changed = ui
+            .text_edit_singleline(&mut self.wireless_password_text)
+            .changed();
+        if user_changed || password_changed {
+            self.config.wireless_user = self.wireless_user_text.trim().to_owned();
+            self.config.wireless_password = self.wireless_password_text.clone();
+            backend_sdk::remember_credentials(
+                &self.config.wireless_user,
+                &self.config.wireless_password,
+            );
+            self.settings_dirty = true;
+        }
+        ui.label(
+            egui::RichText::new(
+                "From the camera: Network > Network Option > Access Authen. Settings.\n\
+                 Leave both empty for a USB cable.",
+            )
+            .weak(),
+        );
+        ui.label(
+            egui::RichText::new(
+                "Kept in tether.toml as plain text, so treat that file as a secret.",
+            )
+            .weak(),
+        );
+
+        ui.add_space(8.0);
+        ui.separator();
         ui.heading("Live view");
         ui.label(egui::RichText::new("shelved in this build; see PLAN.md").weak());
 
@@ -932,6 +978,17 @@ impl TetherApp {
     fn central(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("Latest shot");
+            if ui
+                .add_enabled(
+                    self.photo.path().is_some(),
+                    egui::Button::new("Full screen"),
+                )
+                .on_hover_text("Or press F. Escape leaves.")
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.toggle_full_screen(&ctx, true);
+            }
             ui.separator();
             let hint = self
                 .photo
@@ -1082,9 +1139,62 @@ impl TetherApp {
     }
 }
 
+impl TetherApp {
+    /// Show the shot and nothing else, or come back.
+    ///
+    /// Both halves matter: hiding the panels is what makes it useful, and asking the
+    /// window manager for real full screen is what makes it fill the screen rather than
+    /// merely a large window.
+    fn toggle_full_screen(&mut self, ctx: &egui::Context, on: bool) {
+        self.full_screen = on;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        self.push_log(if on {
+            "full screen: press Escape or F to leave".to_owned()
+        } else {
+            "left full screen".to_owned()
+        });
+    }
+}
+
 impl eframe::App for TetherApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_events();
+
+        // Leaving full screen has to work from the keyboard: the buttons are hidden.
+        let ctx = ui.ctx().clone();
+        if self.full_screen && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.toggle_full_screen(&ctx, false);
+        }
+        if !self.full_screen
+            && self.photo.path().is_some()
+            && ctx.input(|input| input.key_pressed(egui::Key::F))
+        {
+            self.toggle_full_screen(&ctx, true);
+        }
+
+        if self.full_screen {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Leave full screen").clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.toggle_full_screen(&ctx, false);
+                    }
+                    let name = self
+                        .photo
+                        .path()
+                        .and_then(|path| {
+                            path.file_name()
+                                .map(|name| name.to_string_lossy().to_string())
+                        })
+                        .unwrap_or_else(|| "nothing".to_owned());
+                    ui.label(egui::RichText::new(name).weak());
+                });
+                ui.separator();
+                self.photo.ui(ui);
+            });
+
+            return;
+        }
 
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         if self.show_log {

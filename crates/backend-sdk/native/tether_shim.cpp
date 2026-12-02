@@ -201,6 +201,10 @@ struct State {
     int32_t lv_buffer = 0;
 
     std::string last_error;
+
+    /// Wireless credentials, empty for USB. Set by `tether_set_credentials`.
+    std::string user_id;
+    std::string password;
 };
 
 State g_state;
@@ -632,9 +636,13 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
      * as "authentication pending" is not documented, so the working call is copied
      * rather than reasoned about.
      */
-    const char* empty_user_id = "";
-    const char* empty_password = "";
-    const char* empty_fingerprint = "";
+    /* Filled in once the camera object is in hand, below. */
+    std::string credentials_user;
+    std::string credentials_password;
+    std::string fingerprint;
+    const char* credentials_user_c = "";
+    const char* credentials_password_c = "";
+    const char* fingerprint_c = "";
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -654,6 +662,28 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
         g_state.enumeration->GetCameraObjectInfo(static_cast<CrInt32u>(index));
     if (info == nullptr) {
         return fail(TETHER_ERR_NO_DEVICE, "camera index out of range");
+    }
+
+    /*
+     * Wireless needs credentials and, when the camera reports SSH support, a fingerprint
+     * as well. Sony's sample fetches one and passes all three to `Connect`; empty strings
+     * are what a USB connection wants, and the SDK accepts them there.
+     */
+    credentials_user = g_state.user_id;
+    credentials_password = g_state.password;
+    credentials_user_c = credentials_user.c_str();
+    credentials_password_c = credentials_password.c_str();
+
+    if (info->GetSSHsupport() == SCRSDK::CrSSHsupport_ON) {
+        char fingerprint_buffer[256] = {0};
+        CrInt32u fingerprint_size = 0;
+        const SCRSDK::CrError fingerprint_error =
+            SCRSDK::GetFingerprint(const_cast<SCRSDK::ICrCameraObjectInfo*>(info),
+                                   fingerprint_buffer, &fingerprint_size);
+        if (fingerprint_error == 0) {
+            fingerprint.assign(fingerprint_buffer, fingerprint_size);
+            fingerprint_c = fingerprint.c_str();
+        }
     }
 
     /*
@@ -692,8 +722,8 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
     asked_at = std::chrono::steady_clock::now();
     SCRSDK::CrError error = SCRSDK::Connect(
         const_cast<SCRSDK::ICrCameraObjectInfo*>(info), g_state.callback,
-        &g_state.handle, control_mode, SCRSDK::CrReconnecting_ON, empty_user_id,
-        empty_password, empty_fingerprint, 0);
+        &g_state.handle, control_mode, SCRSDK::CrReconnecting_ON, credentials_user_c,
+        credentials_password_c, fingerprint_c, 0);
     accepted_at = std::chrono::steady_clock::now();
 
     report_to = g_state.notify;
@@ -995,6 +1025,14 @@ void use_main_live_view_protocol() {
     const SCRSDK::CrError error = SCRSDK::SetDeviceProperty(g_state.handle, &property);
     say(error == 0 ? "live-view protocol: asked the camera for Main"
                    : "live-view protocol: writing Main failed with " + name_of(error));
+}
+
+int32_t tether_set_credentials(const char* user_id, const char* password) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+
+    g_state.user_id = user_id != nullptr ? user_id : "";
+    g_state.password = password != nullptr ? password : "";
+    return TETHER_OK;
 }
 
 int32_t tether_live_view_probe(uint8_t* buf, int32_t len, char* report,

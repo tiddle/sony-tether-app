@@ -1,0 +1,68 @@
+# Wireless
+
+The app talks to the camera over Wi-Fi as well as a cable. Sony's own compatibility
+table lists the A7 IV as supporting USB and wireless, and not wired LAN.
+
+**This is worth reading before trying it:** wireless is slower than a cable, it drops
+when the camera sleeps, and Sony's documentation describes it as "intended for indoor
+use such as video content production and tethered shooting". Use it when a cable is
+impractical, not as a default.
+
+Live view is shelved in this build, so wireless gives you the shutter, the download and
+the preview of the shot just taken.
+
+## Pick one of two camera modes
+
+### A. The camera is the access point (Wi-Fi Direct)
+
+1. On the camera: **Network → Cnct./Remote Sht. → Remote Shoot Function → Wi-Fi Direct
+   Info**. It shows an SSID and a password.
+2. On the computer: join that network.
+3. In the app: press **Connect**.
+
+Reconnects by itself? **No.** After the camera is switched off you have to do step 1
+again. Sony says so plainly, and it is the main reason to prefer the other mode.
+
+### B. The camera joins your network (Access Point)
+
+1. On the camera: **Network → Wi-Fi → Access Point Set**, and join your network.
+2. Check the address it was given: **Network → Wi-Fi → Display Wi-Fi Info**.
+3. Camera: **Network → Cnct./Remote Sht. → Remote Shoot Function → Remote Shooting**
+   = **On**.
+4. In the app, open the **Wireless** panel in the sidebar and enter the user name and
+   password from **Network → Network Option → Access Authen. Settings**. The defaults
+   work; change them on the camera if you want different ones.
+
+Reconnects by itself? **Yes.**
+
+This mode has SSH access authentication on by default, which is why the app needs those
+credentials. They are kept in `tether.toml` as plain text, because the camera protocol
+has no other way to carry them — so treat that file as a secret. Leave both fields empty
+for a USB cable; the app passes them only when the camera asks for them.
+
+## Before blaming the app
+
+Sony lists these, in their order:
+
+| | |
+|---|---|
+| **Windows firewall** | Allow the app incoming connections. This is the most common cause |
+| **Airplane mode** | `Network → Network Option → Airplane Mode` → Off |
+| **VPN** | Turn it off. A VPN on the computer stops the camera being found |
+| **Distance and band** | Within 5 m, Bluetooth off, and 5 GHz if the camera offers it |
+
+## If the app finds nothing at all
+
+Wireless discovery depends on the computer already being on the same network as the
+camera, so check the computer's Wi-Fi connection first — joining the camera's own network
+in mode A is easy to forget.
+
+If it still finds nothing, plug the cable in once and confirm the app sees the camera.
+That separates a wireless problem from everything else.
+
+## What is not implemented yet
+
+- **Live view over wireless.** Shelved in this build. See `PLAN.md`.
+- **Connecting by address.** Sony's SDK can be handed an IP address instead of searching,
+  which helps on networks where discovery is blocked. The API is written up in
+  `docs/m1-binding.md`; it waits until discovery proves unreliable in practice.
