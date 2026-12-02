@@ -51,6 +51,10 @@ pub struct AppConfig {
     /// Prefix for capture file names, as in `capture_0001.ARW`.
     pub filename_prefix: String,
 
+    /// Whether the log panel is shown. Remembered, because a photographer who hides it
+    /// does not want it back on every launch.
+    pub show_log: bool,
+
     /// The notices version the user has accepted; 0 means none. Stored so the
     /// screen appears once rather than every launch.
     pub notices_accepted: u32,
@@ -62,6 +66,7 @@ impl Default for AppConfig {
             sdk_dir: None,
             download_dir: None,
             filename_prefix: "capture".to_owned(),
+            show_log: true,
             notices_accepted: 0,
         }
     }
@@ -270,6 +275,19 @@ mod tests {
             ..AppConfig::default()
         };
         assert_eq!(config.resolve_prefix(), "capture");
+    }
+
+    #[test]
+    fn the_log_is_shown_unless_it_is_hidden() {
+        let mut config = AppConfig::default();
+        assert!(config.show_log, "a first run should show the log");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(CONFIG_FILE);
+        config.show_log = false;
+        config.save(&path).unwrap();
+
+        assert!(!AppConfig::load(&path).unwrap().show_log);
     }
 
     #[test]

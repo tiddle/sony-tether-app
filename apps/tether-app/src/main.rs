@@ -8,7 +8,6 @@
 //! Panics are also written to `crash.txt` beside the executable, because after the
 //! console is gone there is nowhere else for them to go.
 
-mod live;
 mod review;
 mod ui;
 

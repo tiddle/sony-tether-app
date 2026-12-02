@@ -322,6 +322,11 @@ impl SdkBackend {
 
 /// Start polling live view on its own thread, and return once it is running.
 ///
+/// **Shelved.** Not called by `connect` any more; kept because the work is worth keeping
+/// and because a future attempt should not have to write it again.
+#[allow(dead_code)]
+///
+///
 /// The first `live_view_info` call happens here, on the caller's thread, so a camera
 /// that is not ready yet can be retried; the polling afterwards never touches the
 /// caller.
@@ -682,32 +687,22 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
         None => say("no download folder was set before connecting".to_owned()),
     }
 
-    let live_view_started = std::time::Instant::now();
-    let mut last_error = None;
-    // Four tries, not ten: the session is already up by now, so a live view that is
-    // not ready within a couple of seconds is not going to be, and ten attempts with
-    // growing waits added eleven seconds to every connection.
-    for attempt in 0..4 {
-        match spawn_live_view(shim, &info, events.clone()) {
-            Ok(()) => {
-                last_error = None;
-                say(format!(
-                    "live view started after {:.1}s",
-                    live_view_started.elapsed().as_secs_f32()
-                ));
-                break;
-            }
-            Err(err) => {
-                last_error = Some(err);
-                thread::sleep(Duration::from_millis(500 * (attempt + 1)));
-            }
-        }
-    }
-
-    match last_error {
-        Some(err) => say(format!("connected, but live view is not running: {err}")),
-        None => say("live view is running".to_owned()),
-    }
+    /*
+     * Live view is shelved.
+     *
+     * Sony's per-model table says this body supports it in both modes, their own sample
+     * streams happily on this camera, and our call sequence now matches theirs call for
+     * call — and the camera still reports a zero-byte buffer. Five releases and four
+     * theories later, that is a rabbit hole, and the plan says two attempts and then
+     * move on. See PLAN.md.
+     *
+     * The implementation is kept, not deleted: `spawn_live_view` is still here, and the
+     * two experiments that would settle it are written down. Nothing polls the camera
+     * while it is shelved, because a poll that never succeeds only costs time and fills
+     * the log.
+     */
+    let _ = &info;
+    say("live view is shelved in this build; see PLAN.md".to_owned());
 
     Ok(())
 }

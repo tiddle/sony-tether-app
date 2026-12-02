@@ -11,7 +11,6 @@ use camera_core::{
 };
 use eframe::egui;
 
-use crate::live::LiveView;
 use crate::review::PhotoView;
 
 /*
@@ -52,22 +51,6 @@ enum Status {
     Failed(String),
 }
 
-/// Which view fills the central area.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum View {
-    Live,
-    Review,
-}
-
-impl View {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Live => "Live view",
-            Self::Review => "Last capture",
-        }
-    }
-}
-
 /// One capture the camera reported, plus the file it reached on disk once saved.
 struct CaptureRow {
     image: CapturedImage,
@@ -90,6 +73,9 @@ pub struct TetherApp {
     folder_text: String,
     prefix_text: String,
 
+    /// Whether the log panel is on screen. Persisted, because somebody who hides it
+    /// does not want it back on every launch.
+    show_log: bool,
     /// Settings, where they came from, and whether they have been changed since.
     config: AppConfig,
     config_path: PathBuf,
@@ -120,9 +106,7 @@ pub struct TetherApp {
     /// The copy being reported on, for the progress line.
     transfer: Option<(String, u32)>,
 
-    live: LiveView,
     captures: Vec<CaptureRow>,
-    view: View,
     photo: PhotoView,
     log: Vec<String>,
 }
@@ -151,17 +135,9 @@ impl TetherApp {
             .ok()
             .and_then(|exe| exe.parent().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
+        let show_log_setting = config.show_log;
         let root = config.resolve_download_dir(&exe_dir);
         let prefix = config.resolve_prefix();
-
-        let newest = camera_core::session::newest_viewable(&root);
-        let mut photo = PhotoView::new();
-        photo.show(newest.clone());
-        let view = if newest.is_some() {
-            View::Review
-        } else {
-            View::Live
-        };
 
         let mut app = Self {
             backend: Box::new(SdkBackend::new()),
@@ -178,6 +154,7 @@ impl TetherApp {
             config_path,
             settings_dirty: false,
             auto_download: true,
+            show_log: show_log_setting,
             connecting_since: None,
             baseline_done: false,
             listing_started: None,
@@ -186,10 +163,8 @@ impl TetherApp {
             seen_contents: HashSet::new(),
             in_flight: HashMap::new(),
             transfer: None,
-            live: LiveView::new(),
             captures: Vec::new(),
-            view,
-            photo,
+            photo: PhotoView::new(),
             log: Vec::new(),
         };
 
@@ -201,9 +176,6 @@ impl TetherApp {
                 app.push_log(format!("Sony SDK not usable: {problem}"));
                 app.sdk_problem = Some(problem);
             }
-        }
-        if let Some(path) = &newest {
-            app.push_log(format!("showing the newest capture: {}", path.display()));
         }
         // Told to the backend before connecting, because the camera is told during the
         // connection, before it will show anything.
@@ -420,7 +392,6 @@ impl TetherApp {
             row.saved = Some(landed.clone());
         }
         self.photo.show(Some(landed));
-        self.view = View::Review;
     }
 
     /// Catalogue the card shortly after connecting, without fetching any of it.
@@ -531,7 +502,6 @@ impl TetherApp {
         }
         self.status = Status::Disconnected;
         self.info = None;
-        self.live.clear();
     }
 
     fn shutter(&mut self, state: ButtonState) {
@@ -585,7 +555,6 @@ impl TetherApp {
                     row.saved = Some(path.clone());
                 }
                 self.photo.show(Some(path.clone()));
-                self.view = View::Review;
                 self.push_log(format!("saved {}", path.display()));
             }
             Err(err) => self.push_log(format!("download failed: {err}")),
@@ -605,7 +574,6 @@ impl TetherApp {
                     ));
                     self.info = Some(info);
                     self.status = Status::Live;
-                    self.view = View::Live;
                     self.connecting_since = None;
 
                     // The backend tells the camera during the connection, using the folder
@@ -632,13 +600,19 @@ impl TetherApp {
                             .to_owned(),
                     );
                     self.info = None;
-                    self.live.clear();
                     self.in_flight.clear();
                     self.transfer = None;
                     self.status = Status::Disconnected;
                     self.connecting_since = None;
                 }
-                BackendEvent::Frame(frame) => self.live.receive(frame),
+                BackendEvent::Frame(frame) => {
+                    // Nothing starts the poll any more, so this should not arrive. If a
+                    // future attempt restores live view, this is where to draw it.
+                    self.push_log(format!(
+                        "a live-view frame arrived ({} bytes) while live view is shelved",
+                        frame.jpeg.len()
+                    ));
+                }
                 BackendEvent::PostView { filename, size } => {
                     /*
                      * The camera has its own rendering of the shot ready. Fetching it
@@ -671,7 +645,6 @@ impl TetherApp {
                         .map(|info| format!("{} — just taken", info.model))
                         .unwrap_or_else(|| "just taken".to_owned());
                     self.photo.show_bytes(label, jpeg);
-                    self.view = View::Review;
                 }
                 BackendEvent::Captured(image) => {
                     self.push_log(format!(
@@ -765,6 +738,19 @@ impl TetherApp {
             ui.separator();
             let (text, colour) = self.status_line();
             ui.colored_label(colour, text);
+
+            ui.separator();
+            let label = if self.show_log {
+                "Hide log"
+            } else {
+                "Show log"
+            };
+            if ui.button(label).clicked() {
+                self.show_log = !self.show_log;
+                self.config.show_log = self.show_log;
+                self.settings_dirty = true;
+                self.save_settings();
+            }
         });
 
         if let Some(problem) = self.sdk_problem.clone() {
@@ -885,7 +871,6 @@ impl TetherApp {
         }
         if let Some(path) = open {
             self.photo.show(Some(path));
-            self.view = View::Review;
         }
         ui.add_enabled_ui(!self.captures.is_empty(), |ui| {
             if ui.button("Save last capture").clicked() {
@@ -896,7 +881,7 @@ impl TetherApp {
         ui.add_space(8.0);
         ui.separator();
         ui.heading("Live view");
-        ui.label(egui::RichText::new(self.live.status()).weak());
+        ui.label(egui::RichText::new("shelved in this build; see PLAN.md").weak());
 
         ui.add_space(8.0);
         ui.separator();
@@ -939,37 +924,28 @@ impl TetherApp {
         }
     }
 
-    /// The central area: two views, chosen by a tab strip.
+    /// The central area: the latest photograph, and nothing else.
+    ///
+    /// It held a live-view tab until live view was shelved; see PLAN.md. One view means
+    /// one thing to look at, which is what a tethering session is for: check the shot you
+    /// just took.
     fn central(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.view, View::Live, View::Live.label());
-            ui.selectable_value(&mut self.view, View::Review, View::Review.label());
+            ui.heading("Latest shot");
             ui.separator();
-            if self.view == View::Live {
-                let hint = self
-                    .photo
-                    .path()
-                    .and_then(|path| {
-                        path.file_name()
-                            .map(|name| name.to_string_lossy().to_string())
-                    })
-                    .map(|name| format!("last capture: {name}"))
-                    .unwrap_or_else(|| "no capture yet".to_owned());
-                ui.label(egui::RichText::new(hint).weak());
-            }
+            let hint = self
+                .photo
+                .path()
+                .and_then(|path| {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                })
+                .unwrap_or_else(|| "nothing yet".to_owned());
+            ui.label(egui::RichText::new(hint).weak());
         });
         ui.separator();
 
-        match self.view {
-            View::Live => self.live_view(ui),
-            View::Review => self.photo.ui(ui),
-        }
-    }
-
-    fn live_view(&mut self, ui: &mut egui::Ui) {
-        // The picture itself lives in `LiveView`, which decodes at most one frame per
-        // repaint and keeps only the newest.
-        self.live.ui(ui);
+        self.photo.ui(ui);
     }
 
     fn shutter_bar(&mut self, ui: &mut egui::Ui) {
@@ -1111,10 +1087,12 @@ impl eframe::App for TetherApp {
         self.drain_events();
 
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("log")
-            .resizable(true)
-            .default_size(220.0)
-            .show(ui, |ui| self.log_bar(ui));
+        if self.show_log {
+            egui::Panel::bottom("log")
+                .resizable(true)
+                .default_size(220.0)
+                .show(ui, |ui| self.log_bar(ui));
+        }
         egui::Panel::right("side")
             .default_size(300.0)
             .show(ui, |ui| self.side_panel(ui));
