@@ -185,6 +185,45 @@ CI **cannot** build or test the SDK path. Sony's licence keeps the SDK out of a 
 
 M0 is the only blocking step and the only one that needs an action outside this repository.
 
+### Live view: two attempts, then shelve
+
+Live view has consumed five releases without producing a picture, while the same camera
+streams happily for Sony's own sample. Sony's per-model API table confirms the body
+supports it in both modes we tried, so the fault is ours — and it has resisted four
+different theories. That is the definition of a rabbit hole.
+
+**The rule from here:** two more attempts, each with a stated hypothesis and a test that
+can fail, then live view is shelved and the work moves to what the app can already do.
+
+1. **Does the camera deliver a frame when we ignore the size it reports?** Their sample
+   gives up when the reported buffer is zero, so nobody has tried asking anyway.
+   `tether-app.exe --live-view-test` runs it in one command and reports every value it
+   produced.
+2. **Is it our build or our process?** Vendor their `_getLiveView` function verbatim into
+   a standalone binary that our CMake builds. If a copy of their code, built by our
+   build, produces a picture, the difference is our process state — the callback object,
+   or a call we make before live view. If it fails, the difference is the build.
+
+**Shelved means:** the app does not promise a continuous preview, the API is left in
+place behind a disabled control with a note, and `docs/verification.md` records what was
+tried. It does **not** mean deleting the work.
+
+**And the fallback is stronger than it sounds**, because "preview" in a tethering
+workflow usually means *"show me the shot I just took"*, not continuous video. That is
+the post-view image — `OnNotifyPostViewImage` plus `PullPostViewImage` — a different
+mechanism from the live-view stream, already wired, and it does not depend on any of the
+calls that are failing. So the shelved plan still delivers:
+
+| | |
+|---|---|
+| Image capture preview | The camera's own rendering of the shot appears a second after the shutter |
+| Download and review | Files land in the session folder, with the full list and the Last capture tab |
+| Wireless | Fully supported on this body; the API work is written up in [docs/m1-binding.md](docs/m1-binding.md), so it is writing code rather than research |
+
+Priorities after the two attempts: **M3** (unplug handling, and the SDK in its own
+process), **M4** (onboarding — the driver, the checklist, one installer), **M6/M7**
+(camera-side look controls and preview adjustments), **M5** (wireless).
+
 ## 10. Risks
 
 | Risk | Effect | Mitigation |
