@@ -197,6 +197,30 @@ pub fn shutdown() {
 /// sequence now matches Sony's sample call for call and still returns nothing, and the
 /// next question needs evidence rather than another theory.
 pub fn live_view_probe_report(offer_bytes: usize) -> Result<String> {
+    /*
+     * Everything here talks to hardware and can block, and the first run of this command
+     * hung: `GetLiveViewImage` is the call most likely to wait when the camera has
+     * nothing to send. A test that hangs tells nobody anything, so the work runs on a
+     * thread with a deadline, and a hang is reported as a result.
+     */
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(probe_live_view_once(offer_bytes));
+    });
+
+    match receiver.recv_timeout(std::time::Duration::from_secs(PROBE_BUDGET_SECS)) {
+        Ok(report) => report,
+        Err(_) => Ok(format!(
+            "{{\"timed_out\": true, \"after_seconds\": {PROBE_BUDGET_SECS},              \"note\": \"the camera accepted the connection and then stopped answering;              the frame request is the usual place to wait\"}}"
+        )),
+    }
+}
+
+/// How long the live-view test is allowed to take before it is reported as stuck.
+const PROBE_BUDGET_SECS: u64 = 25;
+
+/// The probe itself, on its own thread so it can be abandoned.
+fn probe_live_view_once(offer_bytes: usize) -> Result<String> {
     let location =
         loader::SdkLocation::discover().map_err(|err| TetherError::Setup(err.to_string()))?;
     let shim = ffi::load(location.dir())?;

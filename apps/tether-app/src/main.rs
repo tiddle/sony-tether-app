@@ -40,6 +40,14 @@ fn log_panics_to_a_file() {
 ///
 /// Unless the caller asked for diagnostics, in which case the terminal *is* the point
 /// and the output has to reach it.
+/// Commands whose whole point is the terminal they were run from.
+///
+/// Only the Windows path consults this: detaching the console is a Windows concern.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_diagnostic_command() -> bool {
+    std::env::args().any(|arg| arg == "--diagnose" || arg == "--live-view-test")
+}
+
 fn detach_console_unless_diagnosing() {
     #[cfg(windows)]
     {
@@ -48,9 +56,15 @@ fn detach_console_unless_diagnosing() {
             fn FreeConsole() -> i32;
         }
 
-        // Diagnostics are the exception: the terminal is the point of them, so the
-        // console stays for those.
-        if !std::env::args().any(|arg| arg == "--diagnose") {
+        /*
+         * Diagnostics are the exception: the terminal is the point of them, so the
+         * console stays.
+         *
+         * `--live-view-test` was missed here at first, which detached the app from the
+         * terminal — and then Ctrl+C had nowhere to go, so a hung test could only be
+         * stopped by closing the whole window.
+         */
+        if !is_diagnostic_command() {
             // Failure is fine: there may be nothing to detach from, which is the
             // normal case when the app is launched from Explorer.
             unsafe {
@@ -104,6 +118,14 @@ fn main() -> eframe::Result {
      * because it gives up when that size is zero.
      */
     if std::env::args().any(|arg| arg == "--live-view-test") {
+        // Say so first. A command that prints nothing for twenty seconds looks broken,
+        // and this one did exactly that.
+        println!("connecting to the camera, then asking for one frame with a buffer of our own...");
+        println!(
+            "this is given {} seconds before it reports being stuck.\n",
+            25
+        );
+
         let report = match backend_sdk::live_view_probe_report(8 * 1024 * 1024) {
             Ok(report) => report,
             Err(err) => format!("{{\"failed\": \"{err}\"}}"),
