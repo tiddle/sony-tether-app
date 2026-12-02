@@ -681,7 +681,16 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
             SCRSDK::GetFingerprint(const_cast<SCRSDK::ICrCameraObjectInfo*>(info),
                                    fingerprint_buffer, &fingerprint_size);
         if (fingerprint_error == 0) {
-            fingerprint.assign(fingerprint_buffer, fingerprint_size);
+            /*
+             * Clamped. The SDK is asked for a fingerprint and reports how long it is, and
+             * trusting that length without checking it against the buffer we offered is a
+             * read past the end of an array — a crash with no relationship to the bug it
+             * would be blamed on.
+             */
+            const size_t room = sizeof(fingerprint_buffer);
+            const size_t length =
+                fingerprint_size < room ? static_cast<size_t>(fingerprint_size) : room;
+            fingerprint.assign(fingerprint_buffer, length);
             fingerprint_c = fingerprint.c_str();
         }
     }
@@ -806,32 +815,20 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
     g_state.connected = true;
 
     /*
-     * Sony's sample reads the live-view properties before asking for the image
-     * geometry, and jumping straight to the geometry earns CrError_Api_InvalidCalled
-     * (0x00008402). Harmless to do first, and it is what the sequence expects.
+     * Nothing else happens here, deliberately.
+     *
+     * Live view is shelved, and this function used to probe the live-view properties and
+     * the frame geometry on every connection — which is neither shelved nor the right
+     * place for it. Two live-view calls on a network transport is how you find out
+     * whether a closed-source DLL survives it, and it did not: connecting over Wi-Fi
+     * crashed the application.
+     *
+     * The geometry is now asked for only by `tether_live_view_info`, when something
+     * actually wants a picture.
      */
-    {
-        SCRSDK::CrLiveViewProperty* properties = nullptr;
-        CrInt32 count = 0;
-        if (SCRSDK::GetLiveViewProperties(g_state.handle, &properties, &count) == 0 &&
-            properties != nullptr) {
-            SCRSDK::ReleaseLiveViewProperties(g_state.handle, properties);
-        }
-    }
-
-    /* Cache the live-view geometry so the caller can size one buffer up front. */
-    SCRSDK::CrImageInfo image_info;
-    SCRSDK::CrError geometry_error =
-        SCRSDK::GetLiveViewImageInfo(g_state.handle, &image_info);
-    if (geometry_error == 0) {
-        g_state.lv_width = static_cast<int32_t>(image_info.GetWidth());
-        g_state.lv_height = static_cast<int32_t>(image_info.GetHeight());
-        g_state.lv_buffer = static_cast<int32_t>(image_info.GetBufferSize());
-    } else {
-        g_state.lv_width = 0;
-        g_state.lv_height = 0;
-        g_state.lv_buffer = 0;
-    }
+    g_state.lv_width = 0;
+    g_state.lv_height = 0;
+    g_state.lv_buffer = 0;
 
     return TETHER_OK;
 }

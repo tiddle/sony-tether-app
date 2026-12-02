@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -79,6 +80,9 @@ pub struct TetherApp {
     /// The shot, filling the window, with everything else out of the way.
     full_screen: bool,
 
+    /// Where log lines are also written, so a crash does not take the evidence with it.
+    log_path: Option<PathBuf>,
+
     /// Whether the log panel is on screen. Persisted, because somebody who hides it
     /// does not want it back on every launch.
     show_log: bool,
@@ -147,6 +151,27 @@ impl TetherApp {
         let root = config.resolve_download_dir(&exe_dir);
         let prefix = config.resolve_prefix();
 
+        /*
+         * Every line also goes to a file beside the executable.
+         *
+         * The log is the only evidence a crash leaves behind, and a crash inside the
+         * camera's DLL takes the window and the in-memory log with it. Written here so
+         * that the last line before the end survives.
+         */
+        let log_path = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|folder| folder.join("log.txt")));
+        if let Some(path) = &log_path {
+            let _ = std::fs::write(
+                path,
+                format!(
+                    "tether-app {} — log\n\
+                     the last line before a crash is the useful one\n\n",
+                    backend_sdk::version()
+                ),
+            );
+        }
+
         let mut app = Self {
             backend: Box::new(SdkBackend::new()),
             events_tx,
@@ -162,6 +187,7 @@ impl TetherApp {
             config_path,
             settings_dirty: false,
             auto_download: true,
+            log_path: log_path.clone(),
             wireless_user_text: wireless_user,
             wireless_password_text: wireless_password,
             full_screen: false,
@@ -480,6 +506,16 @@ impl TetherApp {
     }
 
     fn push_log(&mut self, line: String) {
+        if let Some(path) = &self.log_path {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(file, "{line}");
+            }
+        }
+
         self.log.push(line);
         if self.log.len() > LOG_LINES_KEPT {
             self.log.remove(0);
