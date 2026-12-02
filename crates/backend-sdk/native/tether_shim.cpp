@@ -643,6 +643,7 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
     const char* credentials_user_c = "";
     const char* credentials_password_c = "";
     const char* fingerprint_c = "";
+    CrInt32u fingerprint_length = 0;
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -692,6 +693,13 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
                 fingerprint_size < room ? static_cast<size_t>(fingerprint_size) : room;
             fingerprint.assign(fingerprint_buffer, length);
             fingerprint_c = fingerprint.c_str();
+            /*
+             * And the length has to go with it. This was passed as zero, so the SDK was
+             * handed a real fingerprint and told it was empty — on exactly the connection
+             * that needs it, since Wi-Fi Access Point mode has SSH authentication on by
+             * default. Sony's sample passes `fingerprint.size()` here.
+             */
+            fingerprint_length = static_cast<CrInt32u>(length);
         }
     }
 
@@ -732,7 +740,7 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
     SCRSDK::CrError error = SCRSDK::Connect(
         const_cast<SCRSDK::ICrCameraObjectInfo*>(info), g_state.callback,
         &g_state.handle, control_mode, SCRSDK::CrReconnecting_ON, credentials_user_c,
-        credentials_password_c, fingerprint_c, 0);
+        credentials_password_c, fingerprint_c, fingerprint_length);
     accepted_at = std::chrono::steady_clock::now();
 
     report_to = g_state.notify;
