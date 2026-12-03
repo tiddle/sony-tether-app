@@ -4,33 +4,58 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
-## Unreleased — for the next build
+## 0.2.0-beta.4 — the folder, and a card error that no longer stops everything
+
+Reported: previews arrive, then the camera reports `0x00008D06` and everything stops.
+
+### Fixed
+
+- **A card error no longer ends a working connection.** `0x00008D06` is
+  `CrError_RemoteTransfer_ContentsInfoParseFailed_Slot1` — the SDK could not parse the
+  card's file list — and the app treated every camera error as fatal. The session was
+  declared dead, every later call was refused, previews stopped, and it looked as though the
+  app had hung. **The camera was connected the whole time.** Errors about the card, and
+  about one operation, now keep the session and say so. Errors about the connection, memory,
+  initialisation, the transport adaptor, the device, or our own misuse of the API still end
+  it, because those mean the session is not worth continuing with.
+- **The preview timing line no longer prints an impossible `0.0s`.** That is what it said
+  when the shutter was fired on the camera rather than from the app, where there is no
+  moment to measure from, and it now says exactly that.
+- **Three packaging faults**, found by running the packaging end to end for the first time:
+  the manifest asked the file collector to strip a prefix it had already stripped, which
+  failed the build outright; the verification script was copied with its source path, so it
+  landed in a `packaging/` folder inside the zip; and nothing checked that the files a
+  package is not a package without were present, which is how the first two went unnoticed.
+
+### Changed
+
+- **The card listing goes back to the whole list**, which is what Sony's own sample asks
+  for. It had been capped at 32 items to save time over Wi-Fi, and the parse failure above
+  appeared in the same release. That is correlation, not proof — but the rule in
+  `docs/verification.md` is to copy the vendor's call sequence rather than improve on it,
+  and their API notes give `maxNums` no ordering guarantee, so a cap risks returning the
+  oldest items rather than the newest.
+- **The card is no longer listed twice per photograph.** A timer and the camera's own
+  "contents changed" report both called it, and on this body both fire. The listing is the
+  slowest thing the app does over Wi-Fi and it runs on the drawing thread.
+- **The listing is timed and printed every time**, not only when it takes over a second,
+  which hid the ordinary case. `listed 12 item(s) in 340 ms` is the line that answers
+  whether listing is worth optimising.
+
+### Added
 
 - **Buttons to open the folder the photographs are going to.** `Open folder` in the Session
   panel, and `Show last file` in Captures, which opens the folder with that file selected —
-  Windows and macOS can do that, Linux opens the folder. They report a failure in the log
-  rather than doing nothing, and they work on an empty folder, which is the state a new
-  capture folder is in.
-- **The card listing is timed and shown every time**, not only when it takes over a second.
-  "Would not listing be faster?" is a fair question, and this is the number that answers it.
-- **The card is no longer listed twice per photograph.** A timer and the camera's own
-  "contents changed" report both called it, and on this camera both fire. The listing is the
-  slowest thing the app does over Wi-Fi and it runs on the drawing thread.
-
-- **A card error no longer ends a working connection.** The camera reported
-  `0x00008D06` — `CrError_RemoteTransfer_ContentsInfoParseFailed_Slot1`, the SDK failing to
-  parse the card's file list — and the app treated it as fatal: the session was declared
-  dead, every later call was refused, previews stopped, and it looked as though the app had
-  hung. The camera was connected throughout. Errors about the card and about one transfer
-  now keep the session alive and say so.
-- **The file listing goes back to the whole list**, which is what Sony's sample asks for.
-  It had been capped at 32 items to save time over Wi-Fi, and the parse failure above
-  appeared in the same release. Correlation is not proof, but the rule here is to copy the
-  vendor's call sequence rather than improve on it.
-- **`0x00008D06` and `0x00008D07` have names and explanations** rather than being reported
-  as codes nobody has written down.
-- **The preview timing line no longer prints `0.0s`** when the shutter was fired on the
-  camera, where there is no moment to measure from.
+  Windows and macOS can do that, Linux opens the folder. Both work on an empty folder, which
+  is the state a new capture folder is in, and both report failure rather than doing nothing.
+- **`SHA256SUMS.txt` and `verify-package.ps1`**, which check every file in the package
+  against a hash taken when it was built, and only then clear the Windows warning. There is
+  no free code-signing certificate that fits a package carrying Sony's runtime — SignPath
+  Foundation's terms exclude proprietary components, and Certum's open-source certificate is
+  €25–69 — so this is the honest alternative: do the checking, and say what the warning
+  means. `docs/windows-warning.md` has the detail.
+- **Names and explanations for `0x00008D03` to `0x00008D07`**, which were arriving as codes
+  nobody had written down.
 
 ## 0.2.0-beta.3 — a failed search says something
 
