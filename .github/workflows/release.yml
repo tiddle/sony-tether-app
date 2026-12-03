@@ -197,7 +197,9 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          sha256sum dist/*.zip > checksums.txt
+          # Written from inside dist so the file names a bare file name. The first version
+          # wrote `dist/...`, which is not what anybody has after downloading.
+          (cd dist && sha256sum *.zip) > checksums.txt
 
           # A tag that says alpha or beta is a pre-release, and saying so is not decoration:
           # it is what tells somebody arriving at the releases page that this is not the one
