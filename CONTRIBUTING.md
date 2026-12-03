@@ -29,6 +29,30 @@ Both should be clean. If your change touches a camera path, say in the pull requ
 - Unknown camera behaviour is `unverified`, never assumed to work.
 - A disabled control in the UI must say why it is disabled.
 
+## Releasing: only when asked, and then several things at once
+
+**Do not publish a release unless the owner asks for one.** Build the code, run the tests,
+open a pull request — none of that needs a release.
+
+Releases are deliberately batched. The reason is arithmetic: every release costs a
+download, a camera, a person at the camera, and a round trip of "what did the log say".
+Three fixes in one release cost one of those; three releases cost three. So changes
+accumulate on `main` until they are worth testing together, and a release is an event
+somebody asks for rather than a side effect of merging.
+
+When one is asked for:
+
+```
+gh workflow run release.yml -f build=sdk -f tag=v0.2.0-beta.3 -f publish=true
+```
+
+Then write the release notes properly rather than leaving the generated commit list: what
+changed, what is not tested yet, how to install, and the checksum of the zip. A release
+whose notes are a list of commit subjects tells the person downloading it nothing.
+
+**One release, one user-facing story.** If the notes need three headings called "also fixed
+this", the changes were not related enough to ship together.
+
 ## Reporting a tethering bug
 
 Include the app's log line for the connected body: model, firmware, and SDK version. Without those three, a tethering bug is not reproducible.

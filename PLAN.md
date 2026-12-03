@@ -169,6 +169,18 @@ CI **cannot** build or test the SDK path. Sony's licence keeps the SDK out of a 
 - `--bundle-sdk <dir>` copies Sony's runtime directory into the package as `sdk/`. Only use it if the agreement allows redistribution.
 - Every package carries `BUILD-INFO.txt` stating the version, commit, build time, and whether the build can tether.
 
+## 8.5 When a release happens
+
+**Only when asked.** Changes accumulate on `main` between releases; a release is an event
+somebody requests, not something merging does. The arithmetic is in
+[CONTRIBUTING.md](CONTRIBUTING.md): each release costs a download, a camera, a person at the
+camera and a round trip of questions, so three fixes in one release cost a third of three
+releases.
+
+That rule exists because it was broken. A week of single-fix releases produced the same
+conversation repeatedly — "here is build N, please try it, what does the log say" — when
+one build carrying all four fixes would have answered the same questions once.
+
 ## 9. Milestones
 
 | | Work | Exit test |
