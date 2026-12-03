@@ -406,6 +406,46 @@ Everything above is proved to compile, link and load, and the pure parts are uni
 tested. The camera-facing half — that a card reports its contents, and that a file
 lands intact — needs the camera. That is the next session on the Windows PC.
 
+## Can the card listing be avoided?
+
+Asked, reasonably: the app knows a photograph was just taken, so why ask the card for its
+whole contents?
+
+**In the mode we connect in, it cannot — but there is a second route worth testing.**
+
+Two different notifications exist, and they carry very different things:
+
+| Callback | Carries | Where |
+|---|---|---|
+| `OnNotifyRemoteTransferContentsListChanged(notify, slot, addSize)` | a slot and a **count** — "1669 added" | The one our app acts on. No ids, so the contents list is the only way to learn `contentId`/`fileId`, which the fetch call needs |
+| `OnNotifyContentsTransfer(notify, contentHandle, filename)` | a **content handle and the file name** | Implemented in Sony's own **RemoteTransfer** sample, so it belongs to our mode |
+
+The second one is the interesting one, because there are calls that take a handle directly:
+
+- `GetContentsDetailInfo(deviceHandle, contentHandle, &info)` — a documented prerequisite
+- `PullContentsFile(deviceHandle, contentHandle, size, path, fileName)` — fetch by handle,
+  where `size` is `Original` **or `SmallSize`**
+- `GetContentsThumbnailImage(deviceHandle, contentHandle, &block, &type)` — a thumbnail by
+  handle
+
+If that notification fires in RemoteTransfer mode on this body, then a photograph can be
+fetched **without listing anything**, and `SmallSize` gives the small copy in the same call —
+which is what the RemoteTransfer compressed-data call keeps refusing with
+`0x00008D03 GetContentsDataDisable`.
+
+**Unknown, and cheap to find out:** whether it fires. The app already logs every one:
+
+```
+new image on the card: <handle>:<filename>
+```
+
+No such lines in a session means the listing stays. Lines means the route above is open.
+
+Two things already reduce the cost of the listing, whatever the answer:
+
+1. It asks for the **newest date folder only** (`Range_Day`), not every folder on the card.
+2. It runs once per photograph rather than twice, and no longer runs on a card error.
+
 ## What M2 adds
 
 - `PullContentsFile(handle, contentHandle, CrPropertyStillImageTransSize_Original, dir, name)`
