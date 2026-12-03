@@ -201,17 +201,16 @@ jobs:
           # wrote `dist/...`, which is not what anybody has after downloading.
           (cd dist && sha256sum *.zip) > checksums.txt
 
-          # A tag that says alpha or beta is a pre-release, and saying so is not decoration:
-          # it is what tells somebody arriving at the releases page that this is not the one
-          # to hand a colleague who just wants to shoot.
-          extra=()
-          case "$TAG" in
-            *-alpha*|*-beta*|*-rc*) extra+=(--prerelease) ;;
-          esac
-
+          # Published as a normal release, deliberately, even though the tag says alpha or
+          # beta.
+          #
+          # GitHub will not point its "Latest release" badge at a pre-release, and when no
+          # release can hold that badge the repository page shows no release at all — which
+          # is what happened here: 36 releases, none of them visible to somebody arriving
+          # at the project. A build nobody can find is worse than a beta labelled as one,
+          # and the version string already says what it is.
           gh release create "$TAG" dist/*.zip checksums.txt \
             --title "$TAG" \
-            ${extra[@]+"${extra[@]}"} \
             --generate-notes
 
   stub:
