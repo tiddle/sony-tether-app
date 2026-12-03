@@ -9,7 +9,7 @@
 //! ```
 //!
 //! Enumeration is expected to find nothing unless a camera is attached and in
-//! PC Remote mode. Finding nothing is a pass: the point is that the shim loads,
+//! Remote Shooting mode. Finding nothing is a pass: the point is that the shim loads,
 //! initialises, and returns.
 
 use std::path::Path;

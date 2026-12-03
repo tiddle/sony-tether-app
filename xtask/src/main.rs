@@ -699,11 +699,18 @@ fn build_info(version: &str, target: &str, shim: Option<&Path>, bundled: usize) 
                      add them to the sdk/ directory beside the executable. See docs/sdk-layout.md."
                 );
             } else {
-                let _ = writeln!(info, "Sony's runtime libraries are included in sdk/.");
+                /*
+                 * Beside the executable, not in sdk/. It said sdk/ for several releases
+                 * after the layout moved to match Sony's own arrangement, which is the
+                 * sort of sentence somebody reads while staring at a folder that has no
+                 * sdk/ in it.
+                 */
+                let _ = writeln!(info, "Sony's runtime libraries are beside the executable.");
             }
             let _ = writeln!(
                 info,
-                "Camera setup is in docs/windows-setup.md: the driver, then PC Remote mode."
+                "Camera setup is in docs/windows-setup.md: the driver, then the camera's \
+                 USB connection mode set to Remote Shooting."
             );
         }
         None => {

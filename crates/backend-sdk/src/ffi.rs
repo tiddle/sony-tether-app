@@ -505,7 +505,7 @@ impl Shim {
     }
 
     /// Find cameras. An empty list is not an error: it means nothing is plugged
-    /// in, or the camera is not in PC Remote mode.
+    /// in, or the camera's USB connection mode is not set to Remote Shooting.
     pub fn cameras(&self, timeout_sec: i32) -> Result<Vec<CameraSummary>> {
         let mut buffer = vec![0 as c_char; ENUM_BUFFER];
         let written = unsafe {
