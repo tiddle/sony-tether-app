@@ -4,6 +4,27 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
+## Unreleased — for the next build
+
+Not yet released. Waiting with everything else until one is asked for.
+
+### Fixed
+
+- **The app fetched the whole card instead of only the new photographs.** It decided "new"
+  by what it had not seen before, and marked itself baselined after the **first listing,
+  whatever that listing said** — including an empty one, which is easy to get when the
+  camera is still waking up after connecting. The next listing then looked like a card full
+  of new photographs, and the app fetched every one. The decision is now the one the app
+  always meant: **taken after connecting**. The camera's capture time is read from its
+  contents list and the newest one seen becomes a mark, so only photographs with a later
+  time are fetched. An empty first listing establishes nothing, and a camera that reports no
+  times keeps the older rule, applied only after a listing that had content in it.
+- **The app stops asking for a small copy of a photograph when the camera will not make
+  one.** `0x00008D03` on every shot is not a busy camera; it is a body that does not do
+  this. After three refusals the app says so once and stops asking, instead of six attempts
+  per photograph for the rest of the session. The camera's own preview still arrives when it
+  offers one.
+
 ## 0.2.0-beta.5 — a deadlock, and a preview that does not give up
 
 Reported as the app crashing when the shutter is pressed on the camera itself over Wi-Fi.
