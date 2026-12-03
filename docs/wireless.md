@@ -40,6 +40,26 @@ credentials. They are kept in `tether.toml` as plain text, because the camera pr
 has no other way to carry them — so treat that file as a secret. Leave both fields empty
 for a USB cable; the app passes them only when the camera asks for them.
 
+## What to expect after a shot
+
+Two things arrive, in this order:
+
+1. **A preview**, within about a second. The camera renders a screen-sized copy, and the
+   app asks for that first precisely because the original is slow over Wi-Fi. It is saved
+   in a `.previews` folder beside the captures.
+2. **The original**, some seconds later — about twenty over Wi-Fi for a large file. It
+   replaces the preview in the view, and the log records how long the preview took, so
+   the wait is visible rather than mysterious.
+
+Expect the original to be noticeably slower than over a cable. That is the medium, not a
+bug, and it is why the preview goes first.
+
+## Disconnecting
+
+Disconnecting over Wi-Fi takes a few seconds while the camera lets go, and the window
+keeps working while it happens — the status line says `disconnecting` until it is over.
+Nothing needs clicking; wait for `disconnected` before connecting again.
+
 ## Before blaming the app
 
 Sony lists these, in their order:

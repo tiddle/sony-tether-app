@@ -48,6 +48,9 @@ const LOG_LINES_KEPT: usize = 2000;
 enum Status {
     Disconnected,
     Connecting,
+    /// Connecting is over, the camera has not let go yet. Its own state rather than a
+    /// lie in either direction: the teardown runs on a thread and takes seconds.
+    Disconnecting,
     Live,
     Failed(String),
 }
@@ -595,11 +598,15 @@ impl TetherApp {
     }
 
     fn disconnect(&mut self) {
+        // Returns as soon as the work is handed to a thread. The status becomes
+        // Disconnected when the camera has actually let go, which is reported by event.
         if let Err(err) = self.backend.disconnect() {
             self.push_log(format!("disconnect failed: {err}"));
+            self.status = Status::Disconnected;
+            self.info = None;
+            return;
         }
-        self.status = Status::Disconnected;
-        self.info = None;
+        self.status = Status::Disconnecting;
     }
 
     fn shutter(&mut self, state: ButtonState) {
@@ -794,6 +801,10 @@ impl TetherApp {
     fn status_line(&self) -> (String, egui::Color32) {
         match &self.status {
             Status::Disconnected => ("disconnected".to_owned(), egui::Color32::GRAY),
+            Status::Disconnecting => (
+                "disconnecting, the window keeps working".to_owned(),
+                egui::Color32::YELLOW,
+            ),
             Status::Connecting => {
                 /*
                  * Say how long it has been. Connecting talks to hardware, which can take
@@ -825,8 +836,11 @@ impl TetherApp {
             ui.separator();
 
             let connected = self.is_connected();
+            // While either of these is running the camera belongs to another thread, and a
+            // second instruction would race the first.
+            let busy = matches!(self.status, Status::Connecting | Status::Disconnecting);
             if ui
-                .add_enabled(!connected, egui::Button::new("Connect"))
+                .add_enabled(!connected && !busy, egui::Button::new("Connect"))
                 .clicked()
             {
                 self.connect();

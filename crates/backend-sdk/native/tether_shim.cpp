@@ -529,16 +529,16 @@ void tether_release(void) {
         g_state.connected = false;
     }
     /*
-     * Free every callback ever handed to the SDK, not just the latest one.
+     * The callbacks are deliberately not freed, and this is not an oversight.
      *
-     * A failed connection leaves the SDK working in the background, still holding the
-     * callback it was given, so those objects have to outlive the attempt. This is the
-     * only place they are freed.
+     * Every one of them was handed to the SDK, and the SDK keeps its own threads: over
+     * Wi-Fi the network teardown runs asynchronously, so a callback can arrive *after*
+     * Disconnect and ReleaseDevice have returned — including from a connection that
+     * failed. Freeing these here meant the SDK could call into freed memory, which is
+     * exactly the shape of a crash that reports no location. A handful of small objects
+     * that live until the process exits costs nothing and removes the whole class of
+     * fault.
      */
-    for (ShimCallback* callback : g_state.callbacks) {
-        delete callback;
-    }
-    g_state.callbacks.clear();
     g_state.callback = nullptr;
     if (g_state.enumeration != nullptr) {
         g_state.enumeration->Release();

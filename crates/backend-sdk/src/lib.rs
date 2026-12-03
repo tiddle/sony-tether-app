@@ -525,21 +525,36 @@ impl CameraBackend for SdkBackend {
         end_session();
         stop_live_view();
 
+        /*
+         * The teardown happens on its own thread, and the window stays live while it runs.
+         *
+         * unknown to the UI thread until now: Disconnect and ReleaseDevice block for
+         * seconds over Wi-Fi while the network side winds down, and they were being
+         * called straight from the button handler — so the window stopped repainting
+         * until the camera had finished letting go. It looked like a hang, and it was
+         * one, on the thread that draws.
+         *
+         * BackendEvent::Disconnected is sent when it is really over, so the status line
+         * says "disconnecting" until then rather than claiming success.
+         */
         if let Some(shim) = ffi::loaded() {
             self.emit(BackendEvent::Log(
                 "disconnecting: closing the session".to_owned(),
             ));
-            let _ = shim.disconnect();
-            self.emit(BackendEvent::Log(
-                "disconnecting: releasing the SDK".to_owned(),
-            ));
-            shim.release();
+
+            std::thread::spawn(move || {
+                let _ = shim.disconnect();
+                notify_host(BackendEvent::Log(
+                    "disconnecting: releasing the SDK".to_owned(),
+                ));
+                shim.release();
+
+                notify_host(BackendEvent::Disconnected);
+            });
+        } else {
+            self.emit(BackendEvent::Disconnected);
         }
 
-        if let Ok(mut slot) = EVENTS.lock() {
-            *slot = None;
-        }
-        self.emit(BackendEvent::Disconnected);
         Ok(())
     }
 
@@ -781,6 +796,16 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
 ///
 /// Called from SDK-owned threads. It must not block and must not panic: the
 /// channel send is the only fallible thing here, and its error is dropped.
+/// Send an event to the app from anywhere, including a thread the session does not own.
+///
+/// The teardown thread needs this: it outlives the call that started it, so it cannot
+/// borrow the backend that owns the session.
+fn notify_host(event: BackendEvent) {
+    if let Some(sender) = EVENTS.lock().ok().and_then(|slot| slot.clone()) {
+        let _ = sender.send(event);
+    }
+}
+
 fn forward_event(event: i32, code: i32, detail: String) {
     let mapped = match event {
         ffi::event::CONNECTED => BackendEvent::Log("camera reports connected".to_owned()),
