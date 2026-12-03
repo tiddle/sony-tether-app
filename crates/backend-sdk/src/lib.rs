@@ -1173,6 +1173,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_shim_never_locks_around_a_callback() {
+        /*
+         * A deadlock, caught by reading the source instead of by waiting for it.
+         *
+         * Every entry point into the shim holds `g_mutex` while it calls the SDK, and some
+         * of those calls hold it for seconds because they retry while the camera is busy.
+         * The SDK delivers its notifications from inside those calls. While the callback
+         * also took `g_mutex`, that was a lock inversion: the callback thread waited for a
+         * lock held by the thread that was waiting for the SDK to return. The window
+         * stopped repainting, Windows offered to close it, and it was reported as the app
+         * crashing when a photograph was taken on the camera.
+         *
+         * The callback path must therefore stay lock-free. This test reads the C++ and says
+         * so, because the next person to add a lock there will not have the deadlock in
+         * mind, and nothing else in the build would notice.
+         */
+        let source = include_str!("../native/tether_shim.cpp");
+
+        // The helper the callbacks go through, and the callback class's own emit.
+        for (name, body) in [
+            ("notify_app", between(source, "void notify_app(", "\n}")),
+            (
+                "ShimCallback::emit",
+                between(source, "static void emit(", "\n    }"),
+            ),
+        ] {
+            assert!(!body.is_empty(), "{name} not found in the shim");
+            assert!(
+                !body.contains("g_mutex") && !body.contains("lock_guard"),
+                "{name} takes the shim lock. That is the deadlock described above:\n{body}"
+            );
+        }
+
+        // And nothing may reach the callback pointers directly any more, bypassing the
+        // helper: that is how the locking version crept back in the first time.
+        assert!(
+            !source.contains("g_state.notify") && !source.contains("g_state.user "),
+            "the callback pointers are read directly again; go through notify_app"
+        );
+    }
+
+    /// The text between `start` and `end`, for reading C++ from a test.
+    fn between(source: &str, start: &str, end: &str) -> String {
+        match source.find(start) {
+            Some(at) => match source[at..].find(end) {
+                Some(len) => source[at..at + len].to_owned(),
+                None => String::new(),
+            },
+            None => String::new(),
+        }
+    }
+
+    #[test]
     fn a_card_error_does_not_end_a_working_connection() {
         // The one that was reported: the SDK could not parse a file listing. The camera was
         // connected and working; ending the session there left the app looking hung.

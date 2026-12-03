@@ -14,6 +14,7 @@
 
 #include "tether_shim.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -187,8 +188,6 @@ struct State {
     ShimCallback* callback = nullptr;
     /// Every callback handed to the SDK this process, freed only at release.
     std::vector<ShimCallback*> callbacks;
-    tether_event_cb notify = nullptr;
-    void* user = nullptr;
 
     std::string model;
     std::string name;
@@ -239,6 +238,33 @@ CrInt32u g_signalled_error = 0;
 
 /* The SDK code behind the last failure, for the caller to turn into advice. */
 int32_t g_last_sdk_error = 0;
+
+/*
+ * Where the app's callbacks go, and the user pointer that comes with them.
+ *
+ * Atomics rather than a mutex, and this is the whole point of them.
+ *
+ * The callback used to take `g_mutex` to read these two pointers, while every call into
+ * the SDK holds `g_mutex` for its duration — and several of those calls hold it for
+ * seconds, because they retry while the camera is busy writing a file. If the SDK delivers
+ * a notification from inside one of those calls, which it does, the callback thread waits
+ * for a lock the calling thread is holding and cannot release until the SDK returns: a
+ * deadlock. The window stops repainting, Windows offers to close it, and it is reported as
+ * "the app crashes when I take a photograph on the camera".
+ *
+ * Reading two pointers needs no lock. Nothing here calls back into the app while holding
+ * `g_mutex` either, which is the other half of the same rule.
+ */
+std::atomic<tether_event_cb> g_notify{nullptr};
+std::atomic<void*> g_notify_user{nullptr};
+
+/// Say something to the app. Safe to call with `g_mutex` held, by design.
+void notify_app(int32_t event, int32_t code, const std::string& detail) {
+    const tether_event_cb notify = g_notify.load(std::memory_order_acquire);
+    if (notify != nullptr) {
+        notify(g_notify_user.load(std::memory_order_acquire), event, code, detail.c_str());
+    }
+}
 
 int32_t fail(int32_t code, const std::string& message) {
     g_state.last_error = message;
@@ -395,16 +421,9 @@ public:
      */
     static void announce(const char* which) {
         std::string message = std::string("camera callback: ") + which;
-        tether_event_cb notify = nullptr;
-        void* user = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(g_mutex);
-            notify = g_state.notify;
-            user = g_state.user;
-        }
-        if (notify != nullptr) {
-            notify(user, TETHER_EV_LOG, 0, message.c_str());
-        }
+        // Through the helper, which takes no lock: calling the app while holding
+        // `g_mutex` is the other half of the deadlock this file was fixing.
+        notify_app(TETHER_EV_LOG, 0, message);
     }
 
     void OnConnected(SCRSDK::DeviceConnectionVersioin) override {
@@ -535,16 +554,9 @@ private:
      * Rust side may call back into the shim, which would deadlock otherwise.
      */
     static void emit(int32_t event, int32_t code, const std::string& detail) {
-        tether_event_cb notify = nullptr;
-        void* user = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(g_mutex);
-            notify = g_state.notify;
-            user = g_state.user;
-        }
-        if (notify != nullptr) {
-            notify(user, event, code, detail.c_str());
-        }
+        // No lock. See the note on g_notify: taking one here is what deadlocked the app
+        // against a call that was holding it while the SDK delivered this notification.
+        notify_app(event, code, detail);
     }
 };
 
@@ -598,8 +610,8 @@ void tether_release(void) {
     }
     SCRSDK::Release();
     g_state.initialised = false;
-    g_state.notify = nullptr;
-    g_state.user = nullptr;
+    g_notify.store(nullptr);
+    g_notify_user.store(nullptr);
 }
 
 int32_t tether_enum_cameras(char* buf, int32_t len, int32_t timeout_sec) {
@@ -743,10 +755,7 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
             g_state.last_error =
                 std::string("GetFingerprint failed with ") +
                 (name != nullptr ? name : std::to_string(fingerprint_error));
-            if (g_state.notify != nullptr) {
-                g_state.notify(g_state.user, TETHER_EV_LOG, 0,
-                               g_state.last_error.c_str());
-            }
+            notify_app(TETHER_EV_LOG, 0, g_state.last_error.c_str());
         }
         if (fingerprint_error == 0) {
             /*
@@ -780,8 +789,8 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
     g_state.usb_pid = info->GetUsbPid();
     g_state.guid = text_from(info->GetGuid());
 
-    g_state.notify = cb;
-    g_state.user = user;
+    g_notify.store(cb);
+    g_notify_user.store(user);
     g_state.callback = new ShimCallback();
     g_state.callbacks.push_back(g_state.callback);
 
@@ -811,14 +820,14 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
         credentials_password_c, fingerprint_c, fingerprint_length);
     accepted_at = std::chrono::steady_clock::now();
 
-    report_to = g_state.notify;
-    report_user = g_state.user;
+    report_to = g_notify.load();
+    report_user = g_notify_user.load();
 
     if (error != 0) {
         delete g_state.callback;
         g_state.callback = nullptr;
-        g_state.notify = nullptr;
-        g_state.user = nullptr;
+        g_notify.store(nullptr);
+        g_notify_user.store(nullptr);
         return fail_sdk("Connect", error);
     }
     }  // the mutex is released here: the wait below must not hold it, or the SDK's
@@ -878,8 +887,8 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
              * live until `tether_release`, and there is one per attempt, so the waste
              * is bounded.
              */
-            g_state.notify = nullptr;
-            g_state.user = nullptr;
+            g_notify.store(nullptr);
+            g_notify_user.store(nullptr);
 
             /*
              * A refusal from the camera is final and is reported as its own kind of
@@ -943,8 +952,8 @@ int32_t tether_disconnect(void) {
      * The callback is kept, not deleted: the SDK may still call it as the session
      * winds down. See the note in the failed-connection path.
      */
-    g_state.notify = nullptr;
-    g_state.user = nullptr;
+    g_notify.store(nullptr);
+    g_notify_user.store(nullptr);
 
     if (error != 0) {
         return fail_sdk("Disconnect", error);
@@ -1026,9 +1035,7 @@ int32_t tether_properties(char* buf, int32_t len) {
 /// Caller holds `g_mutex`.
 void use_main_live_view_protocol() {
     const auto say = [](const std::string& message) {
-        if (g_state.notify != nullptr) {
-            g_state.notify(g_state.user, TETHER_EV_LOG, 0, message.c_str());
-        }
+        notify_app(TETHER_EV_LOG, 0, message);
     };
     const auto name_of = [](SCRSDK::CrError error) {
         const char* name = error_name(error);
@@ -1213,9 +1220,7 @@ int32_t tether_set_save_info(const char* dir) {
 /// view is visible rather than inferred. Caller holds `g_mutex`.
 void report_live_view_properties() {
     const auto say = [](const std::string& message) {
-        if (g_state.notify != nullptr) {
-            g_state.notify(g_state.user, TETHER_EV_LOG, 0, message.c_str());
-        }
+        notify_app(TETHER_EV_LOG, 0, message);
     };
 
     const CrInt32u wanted[2] = {SCRSDK::CrDeviceProperty_LiveViewStatus,
@@ -1366,9 +1371,7 @@ int32_t tether_live_view_info(int32_t* width, int32_t* height,
                     "live view: reading the live-view properties failed with " +
                     (name != nullptr ? std::string(name)
                                      : std::to_string(properties_error));
-                if (g_state.notify != nullptr) {
-                    g_state.notify(g_state.user, TETHER_EV_LOG, 0, message.c_str());
-                }
+                notify_app(TETHER_EV_LOG, 0, message);
             }
         }
     }
