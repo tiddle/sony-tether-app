@@ -40,7 +40,10 @@ text that is written to `log.txt` beside the executable.
 Two things are outside this repository.
 
 1. **Sony's SDK.** Register as a Sony developer, accept their licence, and download the Camera Remote SDK. You need the Windows x64 build.
-2. **A camera in the right mode.** Set the A7 IV's USB connection to PC Remote. Do not use USB Streaming.
+2. **A camera in the right mode.** Set the A7 IV's USB connection mode to **Remote
+   Shooting** (`Setup → USB → USB Connection Mode`). Do not use USB Streaming. The app
+   prints these steps in the log when it cannot find a camera, and
+   [docs/windows-setup.md](docs/windows-setup.md) has them with the driver install.
 
 Then point the build at the SDK:
 

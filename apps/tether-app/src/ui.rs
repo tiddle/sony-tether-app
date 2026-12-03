@@ -894,8 +894,9 @@ impl TetherApp {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     egui::RichText::new(format!(
-                        "Put the shim and Sony's libraries in an sdk folder beside the app, \
-                         or set sdk_dir in {} instead. See docs/sdk-layout.md.",
+                        "Put the shim and Sony's libraries beside the app (or in an sdk \
+                         folder beside it), or set sdk_dir in {} instead. \
+                         See docs/sdk-layout.md.",
                         self.config_path.display()
                     ))
                     .weak(),
