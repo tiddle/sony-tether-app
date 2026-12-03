@@ -288,6 +288,20 @@ constexpr int kDefaultConnectTimeoutSeconds = 20;
  * values themselves are just an API detail. Only the families and the codes we can
  * plausibly run into are here.
  */
+/// A capture time as text that sorts the way the clock does: `20261203134512`.
+///
+/// Zero-padded fixed width on purpose, so comparing two of them as strings is comparing them
+/// in time order — no date arithmetic, and nothing to get wrong across a midnight, a month
+/// end or a leap year.
+std::string capture_stamp(const SCRSDK::CrCaptureDate& when) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%04u%02u%02u%02u%02u%02u",
+                  static_cast<unsigned>(when.year), static_cast<unsigned>(when.month),
+                  static_cast<unsigned>(when.day), static_cast<unsigned>(when.hour),
+                  static_cast<unsigned>(when.minute), static_cast<unsigned>(when.sec));
+    return std::string(text);
+}
+
 /*
  * The name Sony gives an error code.
  *
@@ -1609,6 +1623,16 @@ int32_t tether_contents_json(char* buf, int32_t len) {
                                 file.fileSize));
                     json += ",\"format\":" +
                             std::to_string(static_cast<uint32_t>(file.fileFormat));
+                    /*
+                     * When the camera says it was taken.
+                     *
+                     * Without this the app can only judge "new" by what it has seen
+                     * before, which is a guess: list too early after connecting and the
+                     * next listing looks like a card full of new photographs, so it
+                     * fetches the lot. A timestamp compares against the clock instead.
+                     */
+                    json += ",\"captured\":\"" +
+                            capture_stamp(item.creationDatetimeLocaltime) + "\"";
                     json += "}";
                 }
             }

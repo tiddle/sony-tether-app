@@ -576,6 +576,7 @@ impl CameraBackend for SdkBackend {
             .contents()?
             .into_iter()
             .map(|entry| CapturedImage {
+                captured: entry.captured.clone(),
                 handle: ffi::pack_content(&entry),
                 filename_hint: entry.file_name(),
                 size_bytes: entry.size,
@@ -598,6 +599,7 @@ impl CameraBackend for SdkBackend {
             .ok_or_else(|| TetherError::Config(format!("{} has no file name", dest.display())))?;
 
         let entry = ffi::ContentEntry {
+            captured: image.captured.clone(),
             slot,
             content_id,
             file_id,
@@ -622,6 +624,7 @@ impl CameraBackend for SdkBackend {
             .ok_or_else(|| TetherError::Config(format!("{} has no file name", dest.display())))?;
 
         let entry = ffi::ContentEntry {
+            captured: image.captured.clone(),
             slot,
             content_id,
             file_id,
@@ -1337,6 +1340,7 @@ mod tests {
         assert!(matches!(
             backend.download(
                 &CapturedImage {
+                    captured: String::new(),
                     handle: 1,
                     filename_hint: "x.ARW".into(),
                     size_bytes: 0

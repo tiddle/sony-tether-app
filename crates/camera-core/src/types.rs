@@ -92,6 +92,13 @@ pub struct CapturedImage {
     pub handle: u64,
     pub filename_hint: String,
     pub size_bytes: u64,
+    /// When the camera says the photograph was taken, as `20261203134512`, or empty if it
+    /// did not say.
+    ///
+    /// Comparing two of these as strings compares them in time order. That is what lets the
+    /// app tell a new photograph from one that was already on the card, without relying on
+    /// having listed the card at the right moment.
+    pub captured: String,
 }
 
 /// Everything a backend reports back to the app.

@@ -105,6 +105,12 @@ pub struct ContentEntry {
     pub name: String,
     #[serde(default)]
     pub size: u64,
+    /// When the camera says it was taken, as `20261203134512`. Empty if it did not say.
+    ///
+    /// Text rather than a number because it is compared, never calculated with: fixed
+    /// width means the string order is the time order.
+    #[serde(default)]
+    pub captured: String,
 }
 
 impl ContentEntry {
@@ -902,6 +908,7 @@ mod tests {
     #[test]
     fn a_content_id_survives_being_packed_and_unpacked() {
         let entry = ContentEntry {
+            captured: String::new(),
             slot: 2,
             content_id: 0xDEAD_BEEF,
             file_id: 1234,
@@ -914,6 +921,7 @@ mod tests {
     #[test]
     fn a_camera_path_is_reduced_to_a_file_name() {
         let entry = ContentEntry {
+            captured: String::new(),
             slot: 1,
             content_id: 1,
             file_id: 1,

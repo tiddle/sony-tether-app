@@ -43,6 +43,30 @@ const NOTICES: &[(&str, &str)] = &[
 /// is usually the part that has just scrolled past.
 const LOG_LINES_KEPT: usize = 2000;
 
+/// Should this photograph be fetched?
+///
+/// The rule the app is meant to follow: **what was taken after connecting**, and nothing
+/// else. Kept as a free function because it is the rule that was wrong, and the only way to
+/// be sure about a rule like this is to test it against the cases that broke it.
+///
+/// `newest` is the capture time of the newest photograph seen before this listing, as
+/// `20261203134512`, or `None` if there is nothing to compare against yet.
+fn fetch_decision(newest: &Option<String>, captured: &str, baseline_done: bool) -> bool {
+    match (newest, captured.is_empty()) {
+        // The camera did not say when this was taken, so it cannot be compared with
+        // anything. Fall back to the older rule, which is only a guess, but only after a
+        // listing with content has been seen — never on the first one.
+        (_, true) => baseline_done,
+
+        // Nothing to compare against: this listing is the starting point, so nothing in it
+        // is new. This is the case that used to fetch the entire card.
+        (None, false) => false,
+
+        // The rule: taken after the newest photograph we had seen.
+        (Some(mark), false) => captured > mark.as_str(),
+    }
+}
+
 /// Something the camera was asked for and did not give, waiting to be asked again.
 ///
 /// The small copy and the file itself are separate entries on purpose. Asking for the file
@@ -137,6 +161,24 @@ pub struct TetherApp {
     retry_queue: std::collections::VecDeque<Pending>,
     retry_counts: HashMap<(u64, bool), u32>,
     last_retry: Option<std::time::Instant>,
+
+    /// The capture time of the newest photograph seen so far.
+    ///
+    /// "New" means taken after this. The old rule was "not seen before", which is a guess:
+    /// list the card a moment too early after connecting — which is easy, the camera is
+    /// still waking up — and the next listing looks like a card full of new photographs, so
+    /// the app fetches the lot. A timestamp compares against the clock instead.
+    newest_capture: Option<String>,
+
+    /// How many photographs this session have been refused a small copy.
+    ///
+    /// One refusal means nothing — the camera is busy. Every photograph being refused means
+    /// this body, in this mode, will not produce one, and asking six times per shot for ever
+    /// wastes a transfer window and fills the log with a question that has been answered.
+    /// Reset on connecting, because a different mode may behave differently.
+    preview_refusals: u32,
+    /// Once known, stop asking for small copies at all.
+    previews_available: bool,
 
     /// Copies started but not finished: content id to where it is going.
     in_flight: HashMap<u64, PathBuf>,
@@ -249,6 +291,9 @@ impl TetherApp {
             retry_queue: std::collections::VecDeque::new(),
             retry_counts: HashMap::new(),
             last_retry: None,
+            newest_capture: None,
+            preview_refusals: 0,
+            previews_available: true,
             in_flight: HashMap::new(),
             previews: HashMap::new(),
             shot_clock: None,
@@ -406,27 +451,56 @@ impl TetherApp {
             }
         };
 
-        // The first successful listing is the baseline, whoever asked for it.
-        let initial = !self.baseline_done;
-        self.baseline_done = true;
+        /*
+         * A listing with content is the baseline; an empty one is not.
+         *
+         * It used to be "the first listing, whatever it said", and that was the bug behind
+         * the app fetching the whole card: connect, list before the camera is ready, get
+         * nothing, and every photograph on the card is new by comparison.
+         */
+        let had_content = !contents.is_empty();
+
+        // The newest time in this listing, known before deciding what to do with any of it.
+        let listing_newest = contents
+            .iter()
+            .map(|image| image.captured.as_str())
+            .filter(|captured| !captured.is_empty())
+            .max()
+            .map(str::to_owned);
 
         let mut new_items = 0;
+        let mut catalogued = 0;
         for image in contents {
             if !self.seen_contents.insert(image.handle) {
                 continue;
             }
             new_items += 1;
 
-            /*
-             * The first listing after connecting sees the whole card. Fetching all of it
-             * would be a nasty surprise, so existing files are catalogued and left
-             * alone; only what turns up afterwards is fetched.
-             */
-            if self.auto_download && !initial {
+            if self.auto_download
+                && fetch_decision(&self.newest_capture, &image.captured, self.baseline_done)
+            {
                 self.start_download(image);
             } else {
+                catalogued += 1;
                 self.captures.push(CaptureRow { image, saved: None });
             }
+        }
+
+        if catalogued > 0 {
+            self.push_log(format!(
+                "catalogued {catalogued} photograph(s) already on the card; not fetching them"
+            ));
+        }
+
+        // Advanced after the loop, so everything above was judged against the older mark.
+        if let Some(newest) = listing_newest {
+            self.newest_capture = Some(match &self.newest_capture {
+                Some(seen) if *seen >= newest => seen.clone(),
+                _ => newest,
+            });
+        }
+        if had_content {
+            self.baseline_done = true;
         }
 
         if new_items > 0 {
@@ -453,7 +527,7 @@ impl TetherApp {
          * crossing the wire.
          */
         let preview_dir = self.session.root().join(".previews");
-        if std::fs::create_dir_all(&preview_dir).is_ok() {
+        if self.previews_available && std::fs::create_dir_all(&preview_dir).is_ok() {
             let preview = preview_dir.join(format!("{}-preview.jpg", image.filename_hint));
             self.fetch_preview(&image, preview);
         }
@@ -477,6 +551,7 @@ impl TetherApp {
                     "no preview for {}: {err}; the original is on its way",
                     image.filename_hint
                 ));
+                self.note_preview_refusal(&err.to_string());
                 self.queue_retry(image.clone(), RetryKind::Preview);
             }
         }
@@ -494,6 +569,33 @@ impl TetherApp {
                 self.queue_retry(image, RetryKind::Original(path));
             }
         }
+    }
+
+    /// Count a refused small copy, and give up asking if this camera never produces one.
+    ///
+    /// Three different photographs refused is a body that will not do it, not a camera that
+    /// is busy: a busy camera misses one, then manages. Saying so once beats six attempts
+    /// per shot and a log full of the same failure.
+    fn note_preview_refusal(&mut self, reason: &str) {
+        const REFUSALS_BEFORE_GIVING_UP: u32 = 3;
+
+        self.preview_refusals += 1;
+        if self.preview_refusals < REFUSALS_BEFORE_GIVING_UP {
+            return;
+        }
+
+        self.previews_available = false;
+        self.retry_queue
+            .retain(|pending| !pending.kind.is_preview());
+        self.push_log(format!(
+            "this camera will not produce a small copy of a photograph ({reason})"
+        ));
+        self.push_log(
+            "  it has refused several now, so the app will stop asking and show the file \
+             itself. The camera's own preview still arrives when it offers one. Asking \
+             again next time the app connects."
+                .to_owned(),
+        );
     }
 
     /// Ask for this again later, a few times, then give up out loud.
@@ -1636,6 +1738,42 @@ mod tests {
     /// and since CI ran only the camera crates, nothing noticed.
     fn ours() -> PathBuf {
         Path::new("photos").join("captures").join("DSC07401.JPG")
+    }
+
+    #[test]
+    fn only_photographs_taken_after_connecting_are_fetched() {
+        // The card as it was when the app connected. Nothing here is new, however the
+        // listing is timed.
+        let mark = Some("20261203120000".to_owned());
+        assert!(!fetch_decision(&mark, "20261203115959", true));
+        assert!(!fetch_decision(&mark, "20261203120000", true));
+
+        // And a photograph taken afterwards is.
+        assert!(fetch_decision(&mark, "20261203120001", true));
+        assert!(fetch_decision(&mark, "20261203134512", true));
+    }
+
+    #[test]
+    fn an_empty_first_listing_does_not_make_the_card_new() {
+        /*
+         * The bug this rule exists for.
+         *
+         * The app connects and lists before the camera has its contents ready, so the first
+         * listing is empty. It then marked itself "baselined", and the next listing — the
+         * whole card — looked like nothing but new photographs, so it fetched every one of
+         * them. With no mark yet, nothing is new, whatever the timing.
+         */
+        assert!(!fetch_decision(&None, "20260101090000", false));
+        assert!(!fetch_decision(&None, "20261203134512", true));
+    }
+
+    #[test]
+    fn a_camera_that_reports_no_times_still_works() {
+        // Nothing to compare, so the older rule applies — but only once a listing with
+        // content has been seen, so the first one is still a baseline rather than a
+        // shopping list.
+        assert!(!fetch_decision(&None, "", false));
+        assert!(fetch_decision(&None, "", true));
     }
 
     #[test]
