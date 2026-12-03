@@ -203,10 +203,40 @@ fn release(args: &[String]) -> Result<(), String> {
      * ones that were published, and the script clears the mark of the web only after they
      * match. That is a better answer than "click More info and hope".
      */
-    copy_into(&staging, Path::new("packaging/verify-package.ps1"))?;
+    /*
+     * Copied to the package root rather than through copy_into, which preserves the source
+     * path: the first version of this put the script in a `packaging/` folder inside the
+     * zip, where nobody would look for it and START-HERE.txt did not mention it.
+     */
+    fs::copy(
+        Path::new("packaging/verify-package.ps1"),
+        staging.join("verify-package.ps1"),
+    )
+    .map_err(|err| format!("cannot copy verify-package.ps1: {err}"))?;
+
     let manifest = sha256_manifest(&staging)?;
     fs::write(staging.join("SHA256SUMS.txt"), manifest)
         .map_err(|err| format!("cannot write SHA256SUMS.txt: {err}"))?;
+
+    /*
+     * The files a package is not a package without, checked here rather than discovered by
+     * somebody who has already downloaded it. The verify script went missing from the root
+     * exactly once, and this is the line that would have caught it.
+     */
+    for required in [
+        "START-HERE.txt",
+        "BUILD-INFO.txt",
+        "SHA256SUMS.txt",
+        "verify-package.ps1",
+        "LICENSE",
+        "README.md",
+    ] {
+        if !staging.join(required).is_file() {
+            return Err(format!(
+                "{required} is missing from the package root. Something above did not copy it."
+            ));
+        }
+    }
 
     let zip_path = Path::new(DIST).join(format!("{staging_name}.zip"));
     let files = collect_files(&staging)?;
@@ -620,6 +650,30 @@ fn start_here_text(version: &str, can_tether: bool) -> String {
 
     let _ = writeln!(text, "Three steps to tether your A7 IV.");
     let _ = writeln!(text);
+    /*
+     * The script answers the one question every user meets first, so it goes before the
+     * steps rather than after them.
+     */
+    let _ = writeln!(
+        text,
+        "Windows will warn you the first time, because this app is"
+    );
+    let _ = writeln!(text, "not code signed. To clear that warning safely, run:");
+    let _ = writeln!(text);
+    let _ = writeln!(
+        text,
+        "  powershell -ExecutionPolicy Bypass -File .\\verify-package.ps1"
+    );
+    let _ = writeln!(text);
+    let _ = writeln!(
+        text,
+        "It checks every file against SHA256SUMS.txt first, and stops"
+    );
+    let _ = writeln!(
+        text,
+        "if anything has changed. docs\\windows-warning.md explains."
+    );
+    let _ = writeln!(text);
     let _ = writeln!(text, "1. Install the camera driver, once.");
     let _ = writeln!(
         text,
@@ -836,25 +890,26 @@ fn write_zip(zip_path: &Path, source_root: &Path, files: &[PathBuf]) -> Result<(
 
 /// A line per file, `<hash>  <relative path>`, as `sha256sum` writes it.
 ///
-/// Every file in the package except this manifest itself, which cannot contain its own
-/// hash. Sorted, so two builds of the same source produce the same file and a diff between
-/// releases shows only what really changed.
+/// Every file in the package except this manifest itself, which cannot contain its own hash.
+/// Sorted by name, so two builds of the same source produce the same file.
 fn sha256_manifest(staging: &Path) -> Result<String, String> {
-    let mut lines = Vec::new();
-    for path in collect_files(staging)? {
-        let name = path
-            .strip_prefix(staging)
-            .map_err(|err| format!("{} is not inside the package: {err}", path.display()))?
-            .to_string_lossy()
-            .replace('\\', "/");
-
+    // collect_files hands back paths already relative to the root, which is also the shape
+    // the manifest needs. Asking strip_prefix for the root a second time fails, and did.
+    let mut entries = Vec::new();
+    for relative in collect_files(staging)? {
+        let name = relative.to_string_lossy().replace('\\', "/");
         if name == "SHA256SUMS.txt" {
             continue;
         }
-        lines.push(format!("{}  {}", sha256_of(&path)?, name));
+        entries.push((name, sha256_of(&staging.join(&relative))?));
     }
-    lines.sort();
-    Ok(lines.join("\n") + "\n")
+
+    entries.sort();
+    let body: Vec<String> = entries
+        .into_iter()
+        .map(|(name, hash)| format!("{hash}  {name}"))
+        .collect();
+    Ok(body.join("\n") + "\n")
 }
 
 fn sha256_of(path: &Path) -> Result<String, String> {
