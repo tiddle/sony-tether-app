@@ -29,6 +29,10 @@ pub const CONFIG_ENV: &str = "TETHER_CONFIG";
 /// File name, wherever it lives.
 pub const CONFIG_FILE: &str = "tether.toml";
 
+/// Names the folder holding the settings file, for scripts. The command-line equivalent
+/// is `--config-dir`.
+pub const CONFIG_DIR_ENV: &str = "TETHER_CONFIG_DIR";
+
 /// Which version of the first-run notices the user has seen.
 ///
 /// Sony's SDK agreement requires telling end users two things before they use an
@@ -85,6 +89,104 @@ impl Default for AppConfig {
     }
 }
 
+/// A settings path named on the command line, set once at startup.
+///
+/// A static rather than a parameter because the config path is read in several places,
+/// including the diagnostic commands, and threading it through all of them would put a
+/// startup detail in every function signature that touches settings.
+static CONFIG_OVERRIDE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Point every later [`AppConfig::discover_path`] call at `path`.
+///
+/// Call this before anything reads the settings, which means at the top of `main`.
+pub fn set_config_override(path: Option<PathBuf>) {
+    if let Ok(mut slot) = CONFIG_OVERRIDE.lock() {
+        *slot = path;
+    }
+}
+
+fn config_override() -> Option<PathBuf> {
+    CONFIG_OVERRIDE
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+/// The settings path an environment names, if either variable is set.
+///
+/// Takes the values rather than reading them so the rule can be tested: setting an
+/// environment variable is process-wide, and a test that does it races every other test in
+/// the binary.
+fn path_from_environment(
+    config: Option<std::ffi::OsString>,
+    dir: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if let Some(path) = config.filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+
+    let dir = dir.filter(|value| !value.is_empty())?;
+    Some(PathBuf::from(dir).join(CONFIG_FILE))
+}
+
+/// The settings directory this run was given on the command line, if any.
+///
+/// Used to create the file on first run, so somebody who points the app at a folder can
+/// see what it wrote rather than having to guess.
+pub fn config_override_dir() -> Option<PathBuf> {
+    config_override().and_then(|path| path.parent().map(Path::to_path_buf))
+}
+
+/// Read `--config <file>`, `--config-dir <dir>` and their `=` forms out of an argument
+/// list, returning the settings file they name.
+///
+/// Both spellings are accepted because both are expected: `--config-dir` for "keep my
+/// settings here", `--config` for "use exactly this file".
+pub fn path_from_args<I, S>(args: I) -> Option<PathBuf>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
+
+    let mut found: Option<PathBuf> = None;
+    let mut index = 0;
+
+    while index < args.len() {
+        let arg = args[index].as_str();
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_owned())),
+            None => (arg, None),
+        };
+
+        let is_dir = name == "--config-dir";
+        if name != "--config" && !is_dir {
+            index += 1;
+            continue;
+        }
+
+        let value = match inline {
+            Some(value) => Some(value),
+            None => {
+                index += 1;
+                args.get(index).cloned()
+            }
+        };
+
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            let path = PathBuf::from(value);
+            found = Some(if is_dir { path.join(CONFIG_FILE) } else { path });
+        }
+        index += 1;
+    }
+
+    found
+}
+
 impl AppConfig {
     /// The per-user settings file for this platform.
     ///
@@ -108,13 +210,19 @@ impl AppConfig {
 
     /// The file this run should use.
     ///
-    /// `TETHER_CONFIG` wins, then a `tether.toml` beside the executable — which is
-    /// what a portable install looks like — then the per-user file.
+    /// A path named on the command line wins, then `TETHER_CONFIG`, then a `tether.toml`
+    /// beside the executable — which is what a portable install looks like — then the
+    /// per-user file.
     pub fn discover_path() -> PathBuf {
-        if let Some(path) = std::env::var_os(CONFIG_ENV) {
-            if !path.is_empty() {
-                return PathBuf::from(path);
-            }
+        if let Some(path) = config_override() {
+            return path;
+        }
+
+        if let Some(path) = path_from_environment(
+            std::env::var_os(CONFIG_ENV),
+            std::env::var_os(CONFIG_DIR_ENV),
+        ) {
+            return path;
         }
 
         if let Ok(exe) = std::env::current_exe() {
@@ -167,10 +275,25 @@ impl AppConfig {
         let text = format!(
             "# tether-app settings\n\
              #\n\
+             # This file is written by the app. Press Save settings to update it, or edit\n\
+             # it by hand and restart; hand-written comments are lost on the next save.\n\
+             #\n\
+             # Where it lives, in order of who wins:\n\
+             #   1. --config <file> on the command line\n\
+             #   2. --config-dir <folder>, which means <folder>/tether.toml\n\
+             #   3. TETHER_CONFIG, then TETHER_CONFIG_DIR\n\
+             #   4. tether.toml beside the executable, if there is one\n\
+             #   5. your own config folder: %APPDATA%\\tether-app on Windows,\n\
+             #      ~/.config/tether-app elsewhere\n\
+             #\n\
              # sdk_dir         where Sony's Camera Remote SDK files live. Point this at\n\
              #                 the folder holding manifest.json and Sony's libraries.\n\
-             # download_dir    where captures are saved.\n\
-             # filename_prefix first part of each file name.\n\
+             #                 Relative paths are relative to the executable.\n\
+             # download_dir    where captures are saved, as in D:\\Photos\\Tether.\n\
+             #                 Leave it out for a captures folder beside the app. A\n\
+             #                 relative path is relative to the executable.\n\
+             # filename_prefix first part of each file name, as in capture_0001.ARW.\n\
+             # show_log        whether the log panel starts visible.\n\
              \n{body}"
         );
 
@@ -189,9 +312,20 @@ impl AppConfig {
     }
 
     /// Where captures should go, given the executable's directory.
+    ///
+    /// A relative `download_dir` is taken as relative to the executable, not to wherever
+    /// the app was launched from. A portable install should behave the same whether it is
+    /// started from Explorer, from a shortcut, or from a terminal in another folder —
+    /// and `captures` meaning something different in each case is how files get lost.
     pub fn resolve_download_dir(&self, exe_dir: &Path) -> PathBuf {
         match &self.download_dir {
-            Some(dir) if !dir.as_os_str().is_empty() => dir.clone(),
+            Some(dir) if !dir.as_os_str().is_empty() => {
+                if dir.is_absolute() {
+                    dir.clone()
+                } else {
+                    exe_dir.join(dir)
+                }
+            }
             _ => exe_dir.join("captures"),
         }
     }
@@ -209,6 +343,100 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_settings_file_can_be_named_on_the_command_line() {
+        // Compared as paths, not as text: joining a folder and a file name uses the
+        // platform's separator, and a test that demands a backslash would fail on Linux
+        // for a reason that has nothing to do with the behaviour under test.
+        let named = |args: &[&str]| path_from_args(args.iter().copied());
+
+        let file = PathBuf::from("mine.toml");
+        assert_eq!(named(&["--config", "mine.toml"]), Some(file.clone()));
+        assert_eq!(named(&["--config=mine.toml"]), Some(file));
+
+        // A folder means tether.toml inside it, because that is the name the app looks for
+        // and the one somebody will expect to find.
+        let folder = PathBuf::from("tether-settings");
+        assert_eq!(
+            named(&["--config-dir", "tether-settings"]),
+            Some(folder.join(CONFIG_FILE))
+        );
+        assert_eq!(
+            named(&["--config-dir=tether-settings"]),
+            Some(folder.join(CONFIG_FILE))
+        );
+
+        // Nothing named, and near-misses that must not be mistaken for a path.
+        assert_eq!(named(&[]), None);
+        assert_eq!(named(&["--diagnose"]), None);
+        assert_eq!(named(&["--config"]), None);
+        assert_eq!(named(&["--config", ""]), None);
+    }
+
+    #[test]
+    fn the_environment_can_name_the_settings_file_or_its_folder() {
+        let os = |text: &str| Some(std::ffi::OsString::from(text));
+
+        // A file wins over a folder, matching the command line.
+        assert_eq!(
+            path_from_environment(os("exact.toml"), os("folder")),
+            Some(PathBuf::from("exact.toml"))
+        );
+
+        // A folder on its own means tether.toml inside it.
+        assert_eq!(
+            path_from_environment(None, os("folder")),
+            Some(PathBuf::from("folder").join(CONFIG_FILE))
+        );
+
+        // Empty counts as unset. `set VAR=` is easy to do by accident in a script, and it
+        // must not leave the app looking for a settings file called nothing.
+        assert_eq!(path_from_environment(os(""), os("")), None);
+        assert_eq!(path_from_environment(None, None), None);
+        assert_eq!(
+            path_from_environment(os(""), os("folder")),
+            Some(PathBuf::from("folder").join(CONFIG_FILE))
+        );
+    }
+
+    #[test]
+    fn a_named_path_wins_over_everything_else() {
+        let path = PathBuf::from("tether-test-config").join(CONFIG_FILE);
+        set_config_override(Some(path.clone()));
+        assert_eq!(AppConfig::discover_path(), path);
+
+        // And clearing it puts discovery back, which the tests after this one rely on.
+        set_config_override(None);
+        assert_ne!(AppConfig::discover_path(), path);
+    }
+
+    #[test]
+    fn a_capture_folder_inside_the_install_stays_there() {
+        let exe = PathBuf::from("install");
+
+        // Relative to the executable, so a portable install saves beside itself whatever
+        // folder it was launched from.
+        let config = AppConfig {
+            download_dir: Some(PathBuf::from("shots")),
+            ..AppConfig::default()
+        };
+        assert_eq!(config.resolve_download_dir(&exe), exe.join("shots"));
+
+        // An absolute path is left alone, which is how a photographer points it at a drive
+        // that is not the one holding the app. Built from the platform's temp folder so
+        // the test means the same thing on Windows and on Linux.
+        let elsewhere = std::env::temp_dir().join("tether-elsewhere");
+        let config = AppConfig {
+            download_dir: Some(elsewhere.clone()),
+            ..AppConfig::default()
+        };
+        assert_eq!(config.resolve_download_dir(&exe), elsewhere);
+
+        // Unset means the usual folder.
+        let config = AppConfig::default();
+        assert_eq!(config.resolve_download_dir(&exe), exe.join("captures"));
+    }
 
     #[test]
     fn defaults_are_sane() {

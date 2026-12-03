@@ -229,9 +229,23 @@ impl TetherApp {
         backend_sdk::remember_download_dir(app.session.root());
         backend_sdk::remember_credentials(&app.config.wireless_user, &app.config.wireless_password);
         app.push_log(format!("settings: {}", app.config_path.display()));
+        app.push_log(format!("captures: {}", app.session.root().display()));
         if let Some(problem) = config_problem {
             app.push_log(format!("settings ignored: {problem}"));
         }
+
+        /*
+         * Made now rather than at the first photograph, so a folder set in the config is
+         * either plainly there or plainly refused. Finding out at the moment of a shot
+         * that the path does not work is finding out too late.
+         */
+        if let Err(err) = app.session.ensure_root() {
+            app.push_log(format!(
+                "cannot use the capture folder {}: {err}",
+                app.session.root().display()
+            ));
+        }
+
         app
     }
 

@@ -128,14 +128,26 @@ fetch. Building is for development, and happens either in CI
 
 ## Settings
 
-The app keeps its settings in `tether.toml`.
+The app keeps its settings in `tether.toml`. You can say where that file lives:
 
 | Where | When it is used |
 |---|---|
+| `--config <file>` | Use exactly this file |
+| `--config-dir <folder>` | Keep settings in this folder, as `tether.toml` |
+| `TETHER_CONFIG`, then `TETHER_CONFIG_DIR` | The same two things for scripts |
+| Beside the executable | If present. This is what a portable install looks like |
 | `%APPDATA%\tether-app\tether.toml` | Default on Windows |
 | `~/.config/tether-app/tether.toml` | Default elsewhere |
-| Beside the executable | If present. This is what a portable install looks like |
-| `TETHER_CONFIG` | Overrides everything. For tests and for a second profile |
+
+The first one named wins, and the settings file in use is printed in the log at
+startup. To keep a whole install — app, settings and photographs — on one drive:
+
+```
+tether-app.exe --config-dir D:\Tether
+```
+
+That creates `D:\Tether\tether.toml` if it is not there yet, so you have a file to
+edit. `tether-app --help` lists the options.
 
 ```toml
 # where Sony's Camera Remote SDK files live
@@ -146,11 +158,22 @@ download_dir = "D:\\Photos\\2026-11-30-wedding"
 
 # first part of each file name
 filename_prefix = "wedding"
+
+# whether the log panel starts visible
+show_log = true
 ```
 
 `sdk_dir` is the important one. **It is how a build that ships without Sony's
 libraries finds them**, which is why bundling them is optional rather than required.
-Change the folder and prefix in the Session panel and press **Save settings**.
+
+`download_dir` is where photographs go. Leave it out and they land in a `captures`
+folder beside the app. A relative path is taken as relative to the executable, not to
+wherever you happened to start the app — so an install on a memory stick behaves the
+same from Explorer, from a shortcut, and from a terminal.
+
+Change the folder and prefix in the Session panel and press **Save settings**. The
+folder is created when the app starts, so a path that cannot be used says so at once
+rather than at the moment of a shot.
 
 The environment variables `TETHER_SDK_DIR` and `TETHER_CONFIG` still work, and still
 win over the file, because scripting and CI need them.

@@ -73,7 +73,81 @@ fn detach_console_unless_diagnosing() {
     }
 }
 
+/// Read the settings-location options, so they apply to every command including the
+/// diagnostics.
+///
+/// Done first, before anything reads the settings: `--diagnose` reports where the settings
+/// came from, and it should report the file this run is really using.
+fn apply_config_options() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        // Written as one string per line rather than a continued literal: a backslash at
+        // the end of a Rust line eats the indentation of the next one, which is how this
+        // first came out with the option list drifting across the screen.
+        let help = [
+            format!("tether-app {}", env!("CARGO_PKG_VERSION")),
+            String::new(),
+            "Usage: tether-app [options]".to_owned(),
+            String::new(),
+            "Options:".to_owned(),
+            "  --config <file>       use this settings file".to_owned(),
+            "  --config-dir <dir>    keep settings in this folder, as tether.toml".to_owned(),
+            "  --diagnose            print a report of the machine and the SDK, then exit"
+                .to_owned(),
+            "  --live-view-test      run the live-view experiment, then exit".to_owned(),
+            "  --version             print the version, then exit".to_owned(),
+            "  --help                print this".to_owned(),
+            String::new(),
+            "Settings are looked for in this order, and the first one found wins:".to_owned(),
+            "  1. --config, then --config-dir".to_owned(),
+            "  2. TETHER_CONFIG, then TETHER_CONFIG_DIR".to_owned(),
+            "  3. tether.toml beside the executable".to_owned(),
+            "  4. your own config folder: %APPDATA%\\tether-app on Windows,".to_owned(),
+            "     ~/.config/tether-app elsewhere".to_owned(),
+            String::new(),
+            "Where the settings are and where captures are saved are both printed in".to_owned(),
+            "the log panel at startup.".to_owned(),
+        ];
+
+        println!("{}", help.join("\n"));
+        std::process::exit(0);
+    }
+
+    if args.iter().any(|arg| arg == "--version") {
+        println!("{}", backend_sdk::version());
+        std::process::exit(0);
+    }
+
+    let named = camera_core::config::path_from_args(&args);
+    let folder_was_named = args
+        .iter()
+        .any(|arg| arg == "--config-dir" || arg.starts_with("--config-dir="));
+
+    let creating = named.clone();
+    camera_core::config::set_config_override(named);
+
+    /*
+     * When a folder is named on the command line and holds no settings yet, write a file
+     * there. Somebody who says where their settings should live expects to find them
+     * afterwards, rather than an empty folder and a file that only appears once they
+     * change something.
+     */
+    if folder_was_named {
+        if let Some(path) = creating {
+            if !path.exists() {
+                let config = camera_core::AppConfig::default();
+                match config.save(&path) {
+                    Ok(()) => println!("settings created at {}", path.display()),
+                    Err(err) => eprintln!("cannot create {}: {err}", path.display()),
+                }
+            }
+        }
+    }
+}
+
 fn main() -> eframe::Result {
+    apply_config_options();
     log_panics_to_a_file();
     detach_console_unless_diagnosing();
 
