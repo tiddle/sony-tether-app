@@ -109,7 +109,10 @@ Sony's filenames are recorded here rather than hard-coded in the source.
 
 1. `TETHER_SDK_DIR`, if set.
 2. `sdk_dir` in `tether.toml`. This is the one to tell a user about: it needs no
-   environment variables and no installer.
+   environment variables and no installer. A **relative** path here is relative to the
+   executable, so an install copied to another machine still finds its own files;
+   `TETHER_SDK_DIR` is used as written, because a script setting it means "relative to
+   where I ran this".
 3. **The executable's own folder**, if it holds a `manifest.json`. This is the
    packaged case, and it mirrors Sony's arrangement.
 4. `sdk/` beside the executable. What an installer might create.

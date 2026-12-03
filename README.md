@@ -1,12 +1,33 @@
 # Sony tether app
 
-A desktop app that tethers a Sony A7 camera over USB: live view, shutter release, and every capture saved straight to a folder on the computer.
+A desktop app that tethers a Sony A7 camera — over a USB cable or over Wi-Fi — releases the
+shutter from the computer, and saves every photograph straight to a folder as it is taken.
 
-**Status: pre-alpha skeleton.** The window opens, the wiring exists, and the camera backend answers "no SDK configured". Live view, shutter and download arrive in milestone M2. See [PLAN.md](PLAN.md).
+**Status: beta.** Verified on a Sony A7 IV with firmware 6.02, over both a cable and
+Wi-Fi. See [docs/verification.md](docs/verification.md) for what was tested on real
+hardware and what was not.
+
+| Works | Does not work |
+|---|---|
+| Connect over USB or Wi-Fi | **Live view.** Shelved; see below |
+| Fire the shutter from the app | Burst or bracketed capture from the app |
+| Every new shot fetched automatically, with progress | Deleting or rating on the camera |
+| The shot on screen before the file has finished, from a small copy the camera renders | |
+| Full-screen view of the latest shot | |
+| The log written beside the app, so a failure can be reported | |
+
+**Live view is shelved, not solved.** Five releases and four theories produced no picture,
+while Sony's own `getLiveViewAndOSD.exe` streams from the same camera on the same machine.
+The fault is ours, but it is a rabbit hole, and the app is useful without it. The code and
+the notes are kept in [docs/live-view.md](docs/live-view.md).
 
 ![The app as it stands](docs/screenshot.png)
 
-That is the real window, not a mock-up. This machine has no Sony SDK, so the banner and the disabled shutter are the honest state: the app knows what it is missing and says so.
+The window above is version 0.2.0 on a development machine that has no Sony SDK, which is
+why the red line is there: the app says what it cannot find rather than failing silently.
+A packaged release carries Sony's libraries, and that line does not appear. The side panel
+holds the folder, the file-name prefix and the wireless credentials; the log is the same
+text that is written to `log.txt` beside the executable.
 
 ## Target
 
@@ -27,7 +48,17 @@ Then point the build at the SDK:
 setx SONY_SDK_ROOT "C:\path\to\extracted\CrSDK"
 ```
 
-At runtime the app looks for a directory containing `manifest.json` and the shim, in this order: `TETHER_SDK_DIR`, then `sdk/` beside the exe, then `sdk/` in the working directory. See [docs/sdk-layout.md](docs/sdk-layout.md).
+At runtime the app looks for a directory holding `manifest.json` and the shim. The first
+of these that exists wins:
+
+1. `TETHER_SDK_DIR`, if set.
+2. `sdk_dir` in `tether.toml`. A relative path here is relative to the executable.
+3. The executable's own folder, if it holds a `manifest.json`. This is what a package
+   built with Sony's libraries looks like.
+4. `sdk/` beside the executable.
+5. `sdk/` in the working directory, for development.
+
+See [docs/sdk-layout.md](docs/sdk-layout.md).
 
 Without that variable the build still succeeds, but it compiles a stub backend that reports "SDK not configured". **Never ship a release built that way.**
 

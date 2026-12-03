@@ -177,7 +177,10 @@ where
             }
         };
 
-        if let Some(value) = value.filter(|value| !value.is_empty()) {
+        // A value that starts with `--` is the next flag, not this flag's argument:
+        // `tether-app --config --diagnose` is a mistake, and silently creating a settings
+        // file called `--diagnose` would hide it.
+        if let Some(value) = value.filter(|value| !value.is_empty() && !value.starts_with("--")) {
             let path = PathBuf::from(value);
             found = Some(if is_dir { path.join(CONFIG_FILE) } else { path });
         }
@@ -288,7 +291,8 @@ impl AppConfig {
              #\n\
              # sdk_dir         where Sony's Camera Remote SDK files live. Point this at\n\
              #                 the folder holding manifest.json and Sony's libraries.\n\
-             #                 Relative paths are relative to the executable.\n\
+             #                 A relative path is relative to the executable, so an\n\
+             #                 install can be copied to another machine whole.\n\
              # download_dir    where captures are saved, as in D:\\Photos\\Tether.\n\
              #                 Leave it out for a captures folder beside the app. A\n\
              #                 relative path is relative to the executable.\n\
@@ -372,6 +376,10 @@ mod tests {
         assert_eq!(named(&["--diagnose"]), None);
         assert_eq!(named(&["--config"]), None);
         assert_eq!(named(&["--config", ""]), None);
+
+        // A forgotten argument must not turn the next option into a file name.
+        assert_eq!(named(&["--config", "--diagnose"]), None);
+        assert_eq!(named(&["--config-dir", "--diagnose"]), None);
     }
 
     #[test]

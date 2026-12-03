@@ -1,0 +1,92 @@
+# Changelog
+
+What changed, newest first. Versions follow the release tags. The alpha series is
+summarised rather than listed release by release: there were 36, and most were a single
+fix to the camera connection.
+
+## 0.2.0-beta.1 — first beta
+
+The first release to be called beta, because the whole path a photographer uses now works
+on real hardware: connect, fire the shutter, see the shot, get the file.
+
+### Added
+
+- **Wi-Fi connection.** Both camera modes are supported: the camera as the access point,
+  and the camera joining your network. `docs/wireless.md` gives the camera steps.
+- **Preview before the original.** The app asks the camera for a screen-sized copy of the
+  shot and shows that as soon as it arrives, then replaces it with the original file when
+  the original has finished. On Wi-Fi the original takes about twenty seconds; the picture
+  no longer has to wait for it. **Not yet run against a camera** — see
+  `docs/verification.md`.
+- **Full-screen view of the latest shot**, with `F` to enter and `Escape` or `F` to leave.
+- **Settings can be placed where you want them**: `--config <file>`, `--config-dir
+  <folder>`, `TETHER_CONFIG_DIR`, and `--help` to list them. Naming an empty folder writes
+  a settings file into it.
+- **`--diagnose`**, which reports the machine, the SDK and the settings it found, and
+  writes `diagnose.txt` beside the app.
+- **`--version`** and **`--help`**.
+- The log is written to `log.txt` beside the app as well as shown on screen, so a failure
+  can be reported after the window has gone.
+- First-run notices, as Sony's licence requires, shown once per notices version.
+
+### Changed
+
+- **A failed fingerprint fetch is now reported.** It was silent, and it is the difference
+  between Wi-Fi working and a connection that never becomes ready.
+- **The contents listing is capped at 32 items** rather than asking for every item on the
+  card once per shot. Over Wi-Fi that listing cost seconds each time.
+- **A relative `download_dir` is relative to the executable**, not to wherever the app was
+  started. A portable install now behaves the same from Explorer, from a shortcut and from
+  a terminal.
+- **The capture folder is created at startup**, so a path that cannot be used says so at
+  once rather than at the moment of a shot.
+- **The status line names the real transport.** It said "connected over USB" on a Wi-Fi
+  connection for several releases, because the label was written by hand.
+- **Disconnecting no longer blocks the drawing thread.** It did, for seconds, over Wi-Fi,
+  which is what made the window look hung. The teardown now runs on a thread of its own,
+  and the callback objects the SDK still holds are kept alive rather than freed underneath
+  it — a use-after-free that could end the process with no location to report.
+- `--live-view-test` uses the credentials from the settings, so it can test over Wi-Fi.
+
+### Fixed
+
+In order of how much pain they caused, all in the Wi-Fi connection path:
+
+- The fingerprint was passed to `Connect` with a length of **zero** — a real fingerprint,
+  announced as empty, on exactly the connection that needs one.
+- The fingerprint fetch was **silent when it failed**.
+- Live-view calls were being made **before** the camera was connected, which the SDK
+  refuses with `0x00008402`.
+- Callbacks were **freed while the SDK still held them**, which is a call into freed memory
+  and the shape of a crash that reports no location.
+
+### Not in this release
+
+- **Live view.** Shelved, not solved. See `docs/live-view.md` for the evidence and the two
+  experiments that remain.
+- Camera-side look controls and preview adjustments: milestones M6 and M7 in `PLAN.md`.
+- The SDK is not fetched for you. You need a zip built with Sony's libraries, or you must
+  supply them. See `docs/windows-setup.md`.
+
+## 0.1.0-alpha.1 … alpha.36 — the alpha series
+
+Where the app went from an empty window to a working tether, in the order the problems
+appeared. Each entry is a thing that was wrong and how it was found.
+
+- **The workspace.** Rust, `egui`, a C ABI shim over Sony's SDK loaded at runtime with
+  `libloading`, so the app starts and explains itself without the SDK present. CI builds
+  and publishes a Windows zip, because the photography machine has no toolchain.
+- **M1: the connection.** The camera was found and the session reached ready. The
+  connection took **25 seconds**; the cause was null credentials. Sony passes `""`.
+  Fixed, and now **143 ms**.
+- **M2: shutter, download, preview.** The shutter fires, the file downloads with progress,
+  and the shot appears. Sony's `RemoteTransfer` mode is used first because it can read the
+  card.
+- **Live view.** Five releases, four theories, no picture, while Sony's own sample streams
+  from the same camera. Shelved in alpha.31. `docs/live-view.md` keeps the record.
+- **The recurring bug shape.** Nearly every fault found by reading rather than running was
+  the same: a call that exists, used wrongly — the wrong argument, the wrong place, or the
+  wrong build flag. Copying the vendor's build and call sequence, not just their API
+  surface, is what fixed most of them.
+- **Wireless.** Credentials passed through `Connect`; the fingerprint fetched when the
+  camera reports SSH support. Working as of alpha.35.

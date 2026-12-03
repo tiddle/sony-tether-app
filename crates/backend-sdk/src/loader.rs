@@ -222,7 +222,18 @@ pub fn search_paths(
         candidates.push(dir);
     }
     if let Some(dir) = config_dir {
-        candidates.push(dir);
+        /*
+         * A relative path here is relative to the executable, matching `download_dir` and
+         * the portable-install story: a folder copied to another machine, or started from
+         * a shortcut with a different working directory, should still find its own files.
+         *
+         * `TETHER_SDK_DIR` deliberately does not do this. It is set by scripts and by CI,
+         * where a relative path meaning "relative to where I am" is what is expected.
+         */
+        candidates.push(match exe_dir {
+            Some(base) if dir.is_relative() => base.join(dir),
+            _ => dir,
+        });
     }
     if let Some(dir) = exe_dir {
         /*
@@ -332,6 +343,39 @@ mod tests {
                 PathBuf::from("sdk"),
             ]
         );
+    }
+
+    #[test]
+    fn a_relative_sdk_directory_in_the_settings_follows_the_app() {
+        // The settings file says "sdk" and the app lives in /app, so the SDK is looked for
+        // in /app/sdk. Somebody who copies the folder elsewhere gets the same behaviour.
+        let paths = search_paths(None, Some(PathBuf::from("mine")), Some(Path::new("/app")));
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/app/mine"),
+                PathBuf::from("/app"),
+                PathBuf::from("/app/sdk"),
+                PathBuf::from("sdk"),
+            ]
+        );
+
+        // An absolute path is used as written: the SDK can live on another drive.
+        let paths = search_paths(
+            None,
+            Some(PathBuf::from("/elsewhere/crsdk")),
+            Some(Path::new("/app")),
+        );
+        assert_eq!(paths[0], PathBuf::from("/elsewhere/crsdk"));
+
+        // The environment variable keeps its own meaning, relative to where the command
+        // was run, because that is what a script expects.
+        let paths = search_paths(
+            Some(PathBuf::from("from-here")),
+            None,
+            Some(Path::new("/app")),
+        );
+        assert_eq!(paths[0], PathBuf::from("from-here"));
     }
 
     #[test]

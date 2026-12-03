@@ -44,12 +44,15 @@ for a USB cable; the app passes them only when the camera asks for them.
 
 Two things arrive, in this order:
 
-1. **A preview**, within about a second. The camera renders a screen-sized copy, and the
-   app asks for that first precisely because the original is slow over Wi-Fi. It is saved
-   in a `.previews` folder beside the captures.
+1. **A preview.** The camera renders a screen-sized copy, and the app asks for that first
+   precisely because the original is slow over Wi-Fi. It is saved in a `.previews` folder
+   beside the captures, and shown as soon as it lands.
 2. **The original**, some seconds later — about twenty over Wi-Fi for a large file. It
-   replaces the preview in the view, and the log records how long the preview took, so
-   the wait is visible rather than mysterious.
+   replaces the preview in the view.
+
+The log records how long the preview took, so the wait is visible rather than
+mysterious. That number is worth reading the first time: this ordering is new, and how
+much it saves on your network is a question only your camera can answer.
 
 Expect the original to be noticeably slower than over a cable. That is the medium, not a
 bug, and it is why the preview goes first.

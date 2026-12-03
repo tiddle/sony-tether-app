@@ -198,8 +198,18 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum dist/*.zip > checksums.txt
+
+          # A tag that says alpha or beta is a pre-release, and saying so is not decoration:
+          # it is what tells somebody arriving at the releases page that this is not the one
+          # to hand a colleague who just wants to shoot.
+          extra=()
+          case "$TAG" in
+            *-alpha*|*-beta*|*-rc*) extra+=(--prerelease) ;;
+          esac
+
           gh release create "$TAG" dist/*.zip checksums.txt \
             --title "$TAG" \
+            ${extra[@]+"${extra[@]}"} \
             --generate-notes
 
   stub:

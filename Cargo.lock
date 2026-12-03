@@ -424,7 +424,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "backend-sdk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "camera-core",
  "libloading",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "camera-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3218,7 +3218,7 @@ dependencies = [
 
 [[package]]
 name = "tether-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "backend-sdk",
  "camera-core",
@@ -4368,7 +4368,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sha2",
  "zip",

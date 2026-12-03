@@ -33,8 +33,8 @@ matters**. CI proved the first and said nothing about the second.
 5. **A vendor sample that works proves the vendor's layout, not ours.** `connect.exe`
    succeeding told us the driver and camera were fine, and nothing about our package.
 6. **Anything no machine has run is unverified, and is written down as such.** "The
-   code compiles" is not a status. The list of what has actually been executed is in
-   the milestones, and it is short.
+   code compiles" is not a status. The list of what has actually been executed is under
+   *What has been run against a camera*, and it is short.
 7. **Changes that must land together are one change.** The layout moved into a package
    in one commit and the loader learned to read it in another; the release shipped
    between them. Packaging and reading the package belong in the same commit, and the
@@ -60,11 +60,40 @@ Two defences, in order of how much they help:
 The general rule: any dependency that can take the process down should not share a
 process with work you care about.
 
+## What has been run against a camera
+
+One camera, on a desk, by hand: a **Sony A7 IV (`ILCE-7M4`), firmware 6.02**, on Windows.
+This is the only hardware evidence in the project, and everything below is a record of
+something that was watched happening. `--diagnose` prints the machine's details.
+
+### Confirmed by running it
+
+| | Version | What was seen |
+|---|---|---|
+| USB connection | alpha.32 | The camera is found, the model and firmware are read, and the session reaches ready. **143 ms**, down from 25 s |
+| Shutter and download | alpha.32 | The shutter fires, the file downloads with progress, and the shot appears in the app |
+| Wireless connection | **alpha.35** | Both camera modes connect and photographs appear. The original takes roughly 20 s over Wi-Fi |
+
+### Written but not yet run against a camera
+
+Stated plainly, because "it compiles" is not a status. Each of these is reviewable and
+none has been watched working:
+
+| | Why it is expected to work | What would prove it |
+|---|---|---|
+| Preview-first transfer | Sony's sample uses the same call (`GetRemoteContentsCompressedDataFile`, screennail) and it is a far smaller payload | A shot appearing well before its original, with the time in the log |
+| Disconnect on its own thread | The hang was the drawing thread doing the teardown; the teardown is now elsewhere | Disconnecting over Wi-Fi without the window freezing |
+| Settings placed by `--config-dir` | Pure file handling, with tests | Pointing a release at a folder and finding `tether.toml` in it |
+
+The first two were prompted by reports from the camera, and the reports were against the
+release before them. So they are **answers that have not been tested**, and the honest
+thing is to say so rather than to call them fixed.
+
 ## What is still not covered
 
-**The camera itself.** No hosted runner has one, so every camera-facing path is proven
-on a desk, by hand. That is why M2's camera half is written down as unproven rather
-than done.
+**The camera itself, automatically.** No hosted runner has one, so every camera-facing path
+is proven on a desk, by hand. That is why M3's process isolation is the answer to a crash
+inside the SDK rather than a test that would catch it.
 
 A self-hosted runner was considered and **ruled out, deliberately**. It would have
 tested the real hardware on every push, but it means running code from a public
