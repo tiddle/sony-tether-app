@@ -16,10 +16,14 @@ Beta does **not** mean:
   survived — see milestone M3 in `PLAN.md`.
 - Live view works. It is shelved, and `docs/live-view.md` explains why.
 
-Two things in this release have **not** been run against a camera yet, and
-`docs/verification.md` lists them: the preview-first transfer, and the disconnect fix
-described in the changelog. Both are written and reviewable; neither has been seen
-working. Treat a report about either as the first real evidence.
+Several things in this release have **not** been run against a camera yet, and
+`docs/verification.md` lists them: the preview-first transfer, the disconnect fix, and the
+three-attempt camera search. All are written and reviewable; none has been seen working.
+Treat a report about any of them as the first real evidence.
+
+What *has* been confirmed is that the app starts on the photography PC, finds Sony's SDK,
+initialises it, and searches for a camera. That last search is what comes back empty over
+Wi-Fi, and the log now says why.
 
 ## Before you report a problem
 

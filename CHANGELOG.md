@@ -4,9 +4,11 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
-## Unreleased — for the next build
+## 0.2.0-beta.3 — a failed search says something
 
-Not yet in a release. Changes accumulate here until one is asked for.
+Reported as "no camera found" over Wi-Fi, on a build where the same camera had worked
+before. The search itself turned out to be byte-identical to the build that worked, so the
+release is about making the failure readable, and looking more than once.
 
 - **Camera search can no longer fail silently on its first try.** Discovery runs three
   times instead of once, and each attempt says what happened. Sony's samples ask once for
@@ -20,6 +22,9 @@ Not yet in a release. Changes accumulate here until one is asked for.
 - **The log names the program's full path and the working directory**, first thing. Windows
   allows a program through the firewall by its full path, so a release unzipped into a new
   folder needs allowing again — and this line is the answer to "allow which file?".
+- **The package ships the whole `docs/` folder.** It shipped four files, and the app tells
+  people to read `docs/wireless.md` and `docs/windows-warning.md` — neither of which was
+  in the zip, so following the advice on screen led to a folder with no such file.
 
 ## 0.2.0-beta.2 — a refused connection explains itself
 

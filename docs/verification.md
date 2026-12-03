@@ -73,6 +73,9 @@ something that was watched happening. `--diagnose` prints the machine's details.
 | USB connection | alpha.32 | The camera is found, the model and firmware are read, and the session reaches ready. **143 ms**, down from 25 s |
 | Shutter and download | alpha.32 | The shutter fires, the file downloads with progress, and the shot appears in the app |
 | Wireless connection | **alpha.35** | Both camera modes connect and photographs appear. The original takes roughly 20 s over Wi-Fi |
+| Starting up, loading the SDK, initialising, enumerating | **beta.2** | The app runs on the photography PC, reports the SDK it found, and reports "No camera found" over Wi-Fi. That last message is itself evidence: everything before the search worked, and the search is what came back empty |
+| Windows warning about an unsigned program | beta.2 | Reported, and expected. `docs/windows-warning.md` answers it |
+| A settings file placed by `--config-dir` | beta.1 | Run here, not on the photography PC: the folder is created, `tether.toml` is written into it, and the log names the file in use |
 
 ### Written but not yet run against a camera
 
@@ -83,7 +86,8 @@ none has been watched working:
 |---|---|---|
 | Preview-first transfer | Sony's sample uses the same call (`GetRemoteContentsCompressedDataFile`, screennail) and it is a far smaller payload | A shot appearing well before its original, with the time in the log |
 | Disconnect on its own thread | The hang was the drawing thread doing the teardown; the teardown is now elsewhere | Disconnecting over Wi-Fi without the window freezing |
-| Settings placed by `--config-dir` | Pure file handling, with tests | Pointing a release at a folder and finding `tether.toml` in it |
+| Searching for a camera three times instead of once | Network discovery is lossy, and one three-second window is a coin flip | A Wi-Fi connection succeeding, with three attempts or fewer in the log |
+| Advice that matches the transport | Unknown until it fails, which is the point: the message is the diagnostic | A wireless failure that talks about the firewall rather than the cable |
 
 The first two were prompted by reports from the camera, and the reports were against the
 release before them. So they are **answers that have not been tested**, and the honest

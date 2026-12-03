@@ -139,14 +139,19 @@ fn release(args: &[String]) -> Result<(), String> {
     fs::copy(&binary, staging.join(binary.file_name().unwrap()))
         .map_err(|err| format!("cannot copy {}: {err}", binary.display()))?;
 
-    for doc in [
-        "LICENSE",
-        "README.md",
-        "docs/sdk-layout.md",
-        "docs/windows-setup.md",
-    ] {
-        copy_into(&staging, Path::new(doc))?;
+    for file in ["LICENSE", "README.md", "CHANGELOG.md"] {
+        copy_into(&staging, Path::new(file))?;
     }
+
+    /*
+     * All of docs/, not a hand-picked list.
+     *
+     * The list held four files and had already gone stale in the way lists do: the app
+     * tells people to read `docs/wireless.md` and `docs/windows-warning.md`, and neither
+     * was in the package, so following the advice printed on screen led to a folder with
+     * no such file. Copying the folder means the next document cannot be forgotten.
+     */
+    copy_dir(Path::new("docs"), &staging.join("docs"))?;
 
     /*
      * Beside the executable, not in a subfolder.
