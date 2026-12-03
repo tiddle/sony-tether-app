@@ -4,6 +4,34 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
+## Unreleased — for the next build
+
+Not yet released. Waiting with everything else until one is asked for.
+
+### Fixed
+
+- **The app could deadlock, which looked like a crash, when the shutter was pressed on the
+  camera itself.** Every call into the shim holds its lock for the duration of the call into
+  Sony's SDK, and several hold it for seconds while retrying a camera that is busy writing a
+  file — which is exactly the state a manual shutter press creates. The SDK delivers its
+  notifications from inside those calls, and the callback took the same lock. So the callback
+  waited for a lock held by a thread that could not release it until the SDK returned, while
+  the SDK waited for the callback: the window stops repainting, Windows offers to close it,
+  and it reads as a crash. The callback path is now lock-free, and a test reads the C++ and
+  fails if a lock reappears there. See `docs/verification.md`.
+- **A photograph the camera would not hand over yet is no longer lost.** `0x00008D03`,
+  `CrError_RemoteTransfer_GetContentsDataDisable`, means "not now": the camera is still
+  writing the file, or is showing its own display. The listing marks an item as seen the
+  moment it appears, so a failed fetch used to be the end of it — never fetched, never
+  mentioned again. Failed items now wait in a queue and are asked for again, up to six times,
+  one at a time, two seconds apart, with a line in the log each time and a plain giving-up
+  message after that.
+
+### Changed
+
+- **The shim's own retry is shorter.** It holds the lock, so each attempt blocks the window.
+  Patience now lives in the app's queue, where it costs nothing.
+
 ## 0.2.0-beta.4 — the folder, and a card error that no longer stops everything
 
 Reported: previews arrive, then the camera reports `0x00008D06` and everything stops.
