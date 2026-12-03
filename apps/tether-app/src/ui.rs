@@ -43,6 +43,31 @@ const NOTICES: &[(&str, &str)] = &[
 /// is usually the part that has just scrolled past.
 const LOG_LINES_KEPT: usize = 2000;
 
+/// Something the camera was asked for and did not give, waiting to be asked again.
+///
+/// The small copy and the file itself are separate entries on purpose. Asking for the file
+/// again after a failed preview would start a second transfer of a file already on its way,
+/// and the folder would fill up with `-1`, `-2` copies of the same photograph.
+struct Pending {
+    image: CapturedImage,
+    kind: RetryKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RetryKind {
+    /// The screen-sized copy, saved under a name of our choosing.
+    Preview,
+    /// The file itself, under the path already chosen for it.
+    Original(PathBuf),
+}
+
+impl RetryKind {
+    /// Part of the key the attempt count is kept under.
+    fn is_preview(&self) -> bool {
+        matches!(self, Self::Preview)
+    }
+}
+
 /// Where the app thinks the connection stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Status {
@@ -109,8 +134,8 @@ pub struct TetherApp {
     /// as soon as it appears, so a failed fetch used to be the end of it — the photograph
     /// was silently never fetched. This queue gives it another go, a few times, without
     /// holding up the window.
-    retry_queue: std::collections::VecDeque<CapturedImage>,
-    retry_counts: HashMap<u64, u32>,
+    retry_queue: std::collections::VecDeque<Pending>,
+    retry_counts: HashMap<(u64, bool), u32>,
     last_retry: Option<std::time::Instant>,
 
     /// Copies started but not finished: content id to where it is going.
@@ -430,18 +455,35 @@ impl TetherApp {
         let preview_dir = self.session.root().join(".previews");
         if std::fs::create_dir_all(&preview_dir).is_ok() {
             let preview = preview_dir.join(format!("{}-preview.jpg", image.filename_hint));
-            match self.backend.download_preview(&image, &preview) {
-                Ok(()) => {
-                    self.previews.insert(image.handle, preview);
-                }
-                Err(err) => self.push_log(format!(
-                    "no preview for {}: {err}; the original is on its way",
-                    image.filename_hint
-                )),
-            }
+            self.fetch_preview(&image, preview);
         }
 
         let path = camera_core::session::unique_path(self.session.root(), &image.filename_hint);
+        self.fetch_original(image, path);
+    }
+
+    /// Ask for the screen-sized copy of one photograph.
+    ///
+    /// Worth its own method because it is worth retrying on its own. The camera refusing
+    /// this one is what leaves somebody looking at the file twenty seconds later and
+    /// wondering why they never saw the preview.
+    fn fetch_preview(&mut self, image: &CapturedImage, dest: PathBuf) {
+        match self.backend.download_preview(image, &dest) {
+            Ok(()) => {
+                self.previews.insert(image.handle, dest);
+            }
+            Err(err) => {
+                self.push_log(format!(
+                    "no preview for {}: {err}; the original is on its way",
+                    image.filename_hint
+                ));
+                self.queue_retry(image.clone(), RetryKind::Preview);
+            }
+        }
+    }
+
+    /// Ask for the file itself, at the path already chosen for it.
+    fn fetch_original(&mut self, image: CapturedImage, path: PathBuf) {
         match self.backend.download(&image, &path) {
             Ok(()) => {
                 self.in_flight.insert(image.handle, path);
@@ -449,35 +491,39 @@ impl TetherApp {
             }
             Err(err) => {
                 self.push_log(format!("cannot fetch {}: {err}", image.filename_hint));
-                self.queue_retry(image);
+                self.queue_retry(image, RetryKind::Original(path));
             }
         }
     }
 
-    /// Ask for this photograph again later, a few times, then give up out loud.
-    fn queue_retry(&mut self, image: CapturedImage) {
+    /// Ask for this again later, a few times, then give up out loud.
+    fn queue_retry(&mut self, image: CapturedImage, kind: RetryKind) {
         const MAX_ATTEMPTS: u32 = 6;
 
+        let what = if kind.is_preview() { "preview" } else { "file" };
         let attempts = {
-            let counter = self.retry_counts.entry(image.handle).or_insert(0);
+            let counter = self
+                .retry_counts
+                .entry((image.handle, kind.is_preview()))
+                .or_insert(0);
             *counter += 1;
             *counter
         };
 
         if attempts > MAX_ATTEMPTS {
             self.push_log(format!(
-                "giving up on {} after {MAX_ATTEMPTS} attempts; it is on the card and can be \
-                 copied by hand",
+                "giving up on the {what} of {} after {MAX_ATTEMPTS} attempts; the photograph \
+                 is on the card and can be copied by hand",
                 image.filename_hint
             ));
             return;
         }
 
         self.push_log(format!(
-            "will ask for {} again (attempt {} of {MAX_ATTEMPTS})",
+            "will ask for the {what} of {} again (attempt {} of {MAX_ATTEMPTS})",
             image.filename_hint, attempts
         ));
-        self.retry_queue.push_back(image);
+        self.retry_queue.push_back(Pending { image, kind });
     }
 
     /// One queued photograph per tick, a couple of seconds apart.
@@ -498,11 +544,24 @@ impl TetherApp {
             return;
         }
 
-        let Some(image) = self.retry_queue.pop_front() else {
+        let Some(pending) = self.retry_queue.pop_front() else {
             return;
         };
         self.last_retry = Some(std::time::Instant::now());
-        self.start_download(image);
+
+        match pending.kind {
+            RetryKind::Preview => {
+                let dest = self
+                    .session
+                    .root()
+                    .join(".previews")
+                    .join(format!("{}-preview.jpg", pending.image.filename_hint));
+                self.fetch_preview(&pending.image, dest);
+            }
+            // Reusing the path already chosen, rather than asking for a new one: a second
+            // `unique_path` would leave `DSC07426-1.ARW` beside the half-written original.
+            RetryKind::Original(path) => self.fetch_original(pending.image, path),
+        }
     }
 
     /// A copy the camera says is finished. Believe it, but check.
@@ -542,7 +601,10 @@ impl TetherApp {
                 ),
             }
 
-            self.photo.show(Some(path));
+            self.photo.show_with_note(
+                Some(path),
+                "the camera's preview — a small copy; the file itself is still coming",
+            );
             return;
         }
 
@@ -625,7 +687,10 @@ impl TetherApp {
         {
             row.saved = Some(landed.clone());
         }
-        self.photo.show(Some(landed));
+        self.photo.show_with_note(
+            Some(landed),
+            "the full file from the card — saved, and what the camera sends",
+        );
     }
 
     /// Catalogue the card shortly after connecting, without fetching any of it.

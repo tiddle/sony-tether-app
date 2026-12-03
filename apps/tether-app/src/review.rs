@@ -21,6 +21,12 @@ pub struct PhotoView {
     pixels: egui::Vec2,
     /// One line under nothing: file name, dimensions, size on disk.
     caption: String,
+    /// What this picture is: the small copy the camera renders, or the file itself.
+    ///
+    /// Worth a line of its own, because the two look identical on screen at this size and
+    /// nothing else distinguishes them. "Why am I looking at the full image rather than
+    /// the preview?" is a question the app should answer rather than prompt.
+    note: String,
     /// Why nothing is drawn, when nothing is drawn.
     reason: String,
 }
@@ -40,6 +46,7 @@ impl PhotoView {
             texture: None,
             pixels: egui::Vec2::ZERO,
             caption: String::new(),
+            note: String::new(),
             reason: String::new(),
         }
     }
@@ -55,12 +62,22 @@ impl PhotoView {
         self.texture = None;
         self.pixels = egui::Vec2::ZERO;
         self.caption.clear();
+        // Cleared too, or the camera's post-view would carry a note about whichever file
+        // was on screen before it.
+        self.note.clear();
         self.reason.clear();
     }
 
     /// Ask for a file, or for nothing. Cheap: the work happens in `ui`.
     pub fn show(&mut self, path: Option<PathBuf>) {
+        self.show_with_note(path, String::new());
+    }
+
+    /// The same, saying what the picture is.
+    pub fn show_with_note(&mut self, path: Option<PathBuf>, note: impl Into<String>) {
         self.in_memory = None;
+        self.note = note.into();
+
         if path != self.requested {
             self.requested = path;
             self.loaded = None;
@@ -97,6 +114,9 @@ impl PhotoView {
 
     /// The caption and the picture, shared by both ways of getting here.
     fn draw(&mut self, ui: &mut egui::Ui) {
+        if !self.note.is_empty() {
+            ui.label(egui::RichText::new(&self.note).color(egui::Color32::LIGHT_BLUE));
+        }
         if !self.caption.is_empty() {
             ui.label(egui::RichText::new(&self.caption).weak());
         }

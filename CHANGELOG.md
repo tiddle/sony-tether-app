@@ -27,10 +27,19 @@ Not yet released. Waiting with everything else until one is asked for.
   one at a time, two seconds apart, with a line in the log each time and a plain giving-up
   message after that.
 
+- **The preview is asked for again when the camera was not ready to send it.** Only the
+  file itself was retried, so a refused preview meant the app never showed the small copy at
+  all — the photograph appeared twenty seconds later as the full file, with nothing to say
+  the preview had been refused. Both are retried now, separately, so asking for one again
+  cannot start a second transfer of the other.
+
 ### Changed
 
 - **The shim's own retry is shorter.** It holds the lock, so each attempt blocks the window.
   Patience now lives in the app's queue, where it costs nothing.
+- **The view says whether it is showing the preview or the file.** The two look identical at
+  this size, and nothing distinguished them: "why am I looking at the full image rather than
+  the preview?" was a question the app prompted rather than answered.
 
 ## 0.2.0-beta.4 — the folder, and a card error that no longer stops everything
 
