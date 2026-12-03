@@ -660,8 +660,10 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
 
     // Handed over before connecting: a wireless camera wants them during the handshake,
     // and there is no second chance once it has refused.
+    let mut wireless_intended = false;
     if let Ok(slot) = CREDENTIALS.lock() {
         if let Some((user, password)) = slot.as_ref() {
+            wireless_intended = !user.is_empty() || !password.is_empty();
             /*
              * Say what was sent, never the password itself, and say it even when there is
              * nothing to send.
@@ -705,25 +707,44 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
     say("opening the camera support".to_owned());
     shim.init()?;
 
-    say(format!(
-        "looking for cameras, up to {ENUM_TIMEOUT_SEC} seconds"
-    ));
-    let cameras = shim.cameras(ENUM_TIMEOUT_SEC)?;
+    /*
+     * Look more than once.
+     *
+     * Sony's sample asks once for three seconds and gives up, which is right for a cable.
+     * A camera on a network answers when it answers: a single three-second window is a
+     * coin flip, and losing it produced "No camera found" with nothing to go on.
+     */
+    let mut cameras = Vec::new();
+    for attempt in 1..=ENUM_ATTEMPTS {
+        say(format!(
+            "looking for cameras, attempt {attempt} of {ENUM_ATTEMPTS}, \
+             {ENUM_TIMEOUT_SEC} seconds each"
+        ));
+        cameras = shim.cameras(ENUM_TIMEOUT_SEC)?;
+
+        if !cameras.is_empty() {
+            break;
+        }
+
+        /*
+         * The SDK's own reason, which used to be thrown away.
+         *
+         * "An empty list" and "the transport adaptor would not start" both arrived as "No
+         * camera found", and they have nothing to do with each other. The reason was
+         * sitting in the shim's last_error the whole time, unread: exactly the mistake
+         * docs/verification.md warns about.
+         */
+        let reason = shim.last_error_text();
+        if reason.is_empty() {
+            say(format!("nothing answered on attempt {attempt}"));
+        } else {
+            say(format!("nothing answered on attempt {attempt}: {reason}"));
+        }
+    }
 
     let Some(camera) = cameras.first() else {
         shim.release();
-        return Err(TetherError::Setup(
-            "No camera found.\n\
-             1. Is any other tethering program running? Sony's sample, Imaging Edge, \
-             Capture One, Lightroom: only one program can control a camera at a time, \
-             and the others hold on to it until they close.\n\
-             2. Is the USB cable connected, and is it a data cable?\n\
-             3. On the camera: Setup > USB > USB Connection Mode > Remote Shooting.\n\
-             4. If the camera has been through a crash, switch it off and on: a wedged \
-             driver hangs exactly like this.\n\
-             See docs/windows-setup.md."
-                .to_owned(),
-        ));
+        return Err(TetherError::Setup(no_camera_advice(wireless_intended)));
     };
 
     say(format!(
@@ -851,6 +872,55 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
 fn notify_host(event: BackendEvent) {
     if let Some(sender) = EVENTS.lock().ok().and_then(|slot| slot.clone()) {
         let _ = sender.send(event);
+    }
+}
+
+/// How many times to look for a camera, and how long each look lasts.
+///
+/// Network discovery is lossy: a camera answers a probe only if it happens to be listening
+/// at that moment, and the network can drop the answer. Sony's own samples ask once, for
+/// three seconds, and give up — which is fine on a cable and a coin flip over Wi-Fi. So we
+/// ask a few times and say what happened on each attempt.
+const ENUM_ATTEMPTS: u32 = 3;
+
+/// What to suggest when no camera answered.
+///
+/// Two different situations, and they were being given the same paragraph: a cable that is
+/// not plugged in, and a network that is not reachable. The wireless list leads with the
+/// firewall because that is the first thing Sony's own troubleshooting list names, and
+/// because a new folder means Windows needs a new permission — which is exactly the trap a
+/// zip-per-release walks into.
+pub fn no_camera_advice(wireless: bool) -> String {
+    if wireless {
+        "No camera found over Wi-Fi.\n\
+         1. Windows firewall, first, because it is the usual answer. Windows allows a \
+         program by its full path, so a new folder is a new program and needs allowing \
+         again. If a prompt appeared behind the window, or was dismissed, this is it.\n\
+         2. Is this computer on the same network as the camera? In Wi-Fi Direct mode the \
+         camera is the access point and you must join its network.\n\
+         3. On the camera: Network > Cnct./Remote Sht. > Remote Shoot Function > Remote \
+         Shooting = On.\n\
+         4. Network > Wi-Fi > Display Wi-Fi Info. must show an IP address. No address \
+         means the camera is not on any network, and nothing else matters.\n\
+         5. Sony's order after that: airplane mode off, VPN off, within 5 m, and 5 GHz if \
+         the camera offers it.\n\
+         6. If the camera has been through a failed wireless attempt, switch it off and on: \
+         a wedged Wi-Fi module stops answering discovery and looks exactly like this.\n\
+         See docs/wireless.md."
+            .to_owned()
+    } else {
+        "No camera found.\n\
+         1. Is any other tethering program running? Sony's sample, Imaging Edge, Capture \
+         One, Lightroom: only one program can control a camera at a time, and the others \
+         hold on to it until they close.\n\
+         2. Is the USB cable connected, and is it a data cable?\n\
+         3. On the camera: Setup > USB > USB Connection Mode > Remote Shooting.\n\
+         4. If the camera has been through a crash, switch it off and on: a wedged driver \
+         hangs exactly like this.\n\
+         If you meant to connect over Wi-Fi, fill in the credentials in the side panel: \
+         with neither set, the app looks for a cable and nothing else.\n\
+         See docs/windows-setup.md."
+            .to_owned()
     }
 }
 
@@ -1034,6 +1104,30 @@ fn forward_event(event: i32, code: i32, detail: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_advice_matches_how_the_photographer_was_connecting() {
+        // Wi-Fi: the firewall leads, because a new folder is a new program to Windows and
+        // that is the trap a zip-per-release walks into. The cable is not mentioned, since
+        // it is not the thing that failed.
+        let wireless = no_camera_advice(true);
+        assert!(wireless.contains("firewall"), "got: {wireless}");
+        assert!(wireless.contains("same network"), "got: {wireless}");
+        assert!(wireless.contains("Remote Shooting"), "got: {wireless}");
+        assert!(
+            !wireless.contains("data cable"),
+            "cable advice has no business in a wireless failure"
+        );
+
+        // Cable: the cable, and the settings that matter for it.
+        let wired = no_camera_advice(false);
+        assert!(wired.contains("data cable"), "got: {wired}");
+        assert!(wired.contains("USB Connection Mode"), "got: {wired}");
+
+        // And a nudge, because "no camera found" on a cable often means somebody meant
+        // Wi-Fi and never filled the credentials in.
+        assert!(wired.contains("credentials"), "got: {wired}");
+    }
 
     #[test]
     fn a_wireless_credential_failure_is_explained_rather_than_numbered() {

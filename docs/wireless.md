@@ -63,6 +63,25 @@ Disconnecting over Wi-Fi takes a few seconds while the camera lets go, and the w
 keeps working while it happens — the status line says `disconnecting` until it is over.
 Nothing needs clicking; wait for `disconnected` before connecting again.
 
+## The firewall, in detail
+
+This is the first thing to check, and it is worth explaining why it catches people.
+
+Windows allows a program through the firewall **by its full path**. A release unzipped into
+a new folder — `tether-app-0.2.0-beta.2\` rather than `tether-app-0.2.0-beta.1\` — is a
+*different program* as far as Windows is concerned, and needs allowing again. If the prompt
+appeared behind the window, or was dismissed, the app cannot be found over the network.
+
+The log's first line names the exact file to allow:
+
+```
+program: C:\Users\you\Downloads\tether-app-0.2.0-beta.2\tether-app.exe
+```
+
+Windows Defender Firewall → **Allow an app through firewall** → **Change settings** →
+**Allow another app…** → paste that path. Inbound, on the network profile you are actually
+using.
+
 ## Before blaming the app
 
 Sony lists these, in their order:

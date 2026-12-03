@@ -4,6 +4,23 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
+## Unreleased — for the next build
+
+Not yet in a release. Changes accumulate here until one is asked for.
+
+- **Camera search can no longer fail silently on its first try.** Discovery runs three
+  times instead of once, and each attempt says what happened. Sony's samples ask once for
+  three seconds, which is right for a cable and a coin flip over a network.
+- **The SDK's own reason is no longer thrown away.** When a search found nothing, the
+  shim's explanation — "the transport adaptor would not start", for instance — was sitting
+  there unread while the window said only "No camera found". That is the mistake
+  `docs/verification.md` warns about, made again.
+- **The failure advice knows how you were connecting.** A wireless attempt is now told about
+  the firewall, the network and the camera's wireless menu rather than about USB cables.
+- **The log names the program's full path and the working directory**, first thing. Windows
+  allows a program through the firewall by its full path, so a release unzipped into a new
+  folder needs allowing again — and this line is the answer to "allow which file?".
+
 ## 0.2.0-beta.2 — a refused connection explains itself
 
 A camera reported `0x00008216` during a wireless connection and the window showed the

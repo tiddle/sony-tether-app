@@ -228,6 +228,26 @@ impl TetherApp {
         // connection, before it will show anything.
         backend_sdk::remember_download_dir(app.session.root());
         backend_sdk::remember_credentials(&app.config.wireless_user, &app.config.wireless_password);
+        /*
+         * The path Windows is asking about, first thing in the log.
+         *
+         * Windows allows a program by its full path, so a release unzipped into a new
+         * folder is a new program to the firewall and needs allowing again. When discovery
+         * fails, this line is the answer to "allow which file, exactly?" — and the answer
+         * is not always obvious, since the folder name carries the version.
+         */
+        app.push_log(format!(
+            "program: {}",
+            std::env::current_exe()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| "unknown".to_owned())
+        ));
+        app.push_log(format!(
+            "working directory: {}",
+            std::env::current_dir()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| "unknown".to_owned())
+        ));
         app.push_log(format!("settings: {}", app.config_path.display()));
         app.push_log(format!("captures: {}", app.session.root().display()));
         if let Some(problem) = config_problem {
