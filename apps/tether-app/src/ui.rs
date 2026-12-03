@@ -98,6 +98,11 @@ pub struct TetherApp {
     seen_contents: HashSet<u64>,
     /// Copies started but not finished: content id to where it is going.
     in_flight: HashMap<u64, PathBuf>,
+    /// Small previews in flight, which arrive long before the originals.
+    previews: HashMap<u64, PathBuf>,
+    /// When the shutter was released, kept for timing the transfer. Not cleared, unlike
+    /// `shot_at`, because the number is worth having in the log.
+    shot_clock: Option<std::time::Instant>,
     /// When the current connection attempt started, for the status line.
     connecting_since: Option<std::time::Instant>,
     /// Whether a first, complete listing of the card has been taken. Everything in it
@@ -199,6 +204,8 @@ impl TetherApp {
             shot_at: None,
             seen_contents: HashSet::new(),
             in_flight: HashMap::new(),
+            previews: HashMap::new(),
+            shot_clock: None,
             transfer: None,
             captures: Vec::new(),
             photo: PhotoView::new(),
@@ -334,6 +341,28 @@ impl TetherApp {
             return;
         }
 
+        /*
+         * A preview first.
+         *
+         * The original is tens of megabytes and, over Wi-Fi, takes about twenty seconds.
+         * A screennail is screen-sized and arrives in about one, which is the difference
+         * between waiting and working — the shot is on screen while the file is still
+         * crossing the wire.
+         */
+        let preview_dir = self.session.root().join(".previews");
+        if std::fs::create_dir_all(&preview_dir).is_ok() {
+            let preview = preview_dir.join(format!("{}-preview.jpg", image.filename_hint));
+            match self.backend.download_preview(&image, &preview) {
+                Ok(()) => {
+                    self.previews.insert(image.handle, preview);
+                }
+                Err(err) => self.push_log(format!(
+                    "no preview for {}: {err}; the original is on its way",
+                    image.filename_hint
+                )),
+            }
+        }
+
         let path = camera_core::session::unique_path(self.session.root(), &image.filename_hint);
         match self.backend.download(&image, &path) {
             Ok(()) => {
@@ -350,6 +379,27 @@ impl TetherApp {
     /// honours both. So rather than trusting our own record of where the file went,
     /// look, and say what was actually found.
     fn finish_transfer(&mut self, reported_name: &str) {
+        /*
+         * A preview, most likely: they are started first and arrive long before the
+         * original, so this is the branch that puts a picture on screen within a second.
+         */
+        let preview = self
+            .previews
+            .iter()
+            .find(|(_, path)| same_file_name(path, reported_name))
+            .map(|(handle, path)| (*handle, path.clone()));
+
+        if let Some((handle, path)) = preview {
+            self.previews.remove(&handle);
+            let waited = self
+                .shot_clock
+                .map(|at| at.elapsed().as_secs_f32())
+                .unwrap_or(0.0);
+            self.push_log(format!("preview on screen after {waited:.1}s"));
+            self.photo.show(Some(path));
+            return;
+        }
+
         let expected = self
             .in_flight
             .iter()
@@ -554,8 +604,11 @@ impl TetherApp {
 
     fn shutter(&mut self, state: ButtonState) {
         if state == ButtonState::FullPress {
-            // Remember when, so the card can be checked shortly afterwards.
-            self.shot_at = Some(std::time::Instant::now());
+            // Remember when, so the card can be checked shortly afterwards, and so the
+            // transfer can be timed.
+            let now = std::time::Instant::now();
+            self.shot_at = Some(now);
+            self.shot_clock = Some(now);
         }
         if let Err(err) = self.backend.shutter(state) {
             self.push_log(format!("shutter {state:?} failed: {err}"));
@@ -753,8 +806,10 @@ impl TetherApp {
                 (format!("connecting... ({waited}s)"), egui::Color32::YELLOW)
             }
             Status::Live => match &self.info {
+                // The transport, not an assumption. It said "over USB" on a Wi-Fi
+                // connection for several releases, because the label was written by hand.
                 Some(info) => (
-                    format!("{} connected over USB", info.model),
+                    format!("{} connected over {}", info.model, info.transport),
                     egui::Color32::LIGHT_GREEN,
                 ),
                 None => ("connected".to_owned(), egui::Color32::LIGHT_GREEN),

@@ -1482,11 +1482,17 @@ int32_t tether_contents_json(char* buf, int32_t len) {
 
         SCRSDK::CrContentsInfo* contents = nullptr;
         CrInt32u content_count = 0;
+        /*
+         * Capped at 32 rather than unlimited. This listing runs whenever the camera says
+         * its contents changed, which is once per shot, and over Wi-Fi asking for every
+         * item on the card costs seconds each time for a list we only read the end of.
+         */
+        const CrInt32u wanted = 32;
         error = SCRSDK::GetRemoteTransferContentsInfoList(
             g_state.handle, slot,
             have_date ? SCRSDK::CrGetContentsInfoListType_Range_Day
                       : SCRSDK::CrGetContentsInfoListType_All,
-            have_date ? &newest : nullptr, 0, &contents, &content_count);
+            have_date ? &newest : nullptr, wanted, &contents, &content_count);
 
         if (error == 0 && contents != nullptr) {
             any_slot_answered = true;
@@ -1540,6 +1546,47 @@ int32_t tether_contents_json(char* buf, int32_t len) {
     }
 
     return write_out(buf, len, json);
+}
+
+int32_t tether_pull_preview(uint32_t slot, uint32_t content_id, uint32_t file_id,
+                            int32_t kind, const char* dir, const char* name) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+
+    if (!g_state.connected) {
+        return fail(TETHER_ERR_NOT_CONNECTED, "no camera is connected");
+    }
+    if (dir == nullptr || name == nullptr || *dir == '\0' || *name == '\0') {
+        return fail(TETHER_ERR_BAD_ARGUMENT, "a preview needs a directory and a name");
+    }
+
+    const SCRSDK::CrGetContentsCompressedDataType type =
+        kind == 1 ? SCRSDK::CrGetContentsCompressedDataType_Thumbnail
+                  : SCRSDK::CrGetContentsCompressedDataType_Screennail;
+
+    const std::basic_string<CrChar> wide_dir = cr_from_utf8(dir);
+    const std::basic_string<CrChar> wide_name = cr_from_utf8(name);
+
+    /*
+     * The same three transient answers the full transfer gives: the camera may still be
+     * building its list, and being told "not yet" is not a failure.
+     */
+    SCRSDK::CrError error = 0;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        error = SCRSDK::GetRemoteTransferContentsCompressedDataFile(
+            g_state.handle, static_cast<SCRSDK::CrSlotNumber>(slot), content_id,
+            file_id, type, const_cast<CrChar*>(wide_dir.c_str()),
+            const_cast<CrChar*>(wide_name.c_str()));
+
+        if (error == 0) {
+            return TETHER_OK;
+        }
+        if (error != 0x8D03 && error != 0x8D04 && error != 0x8D05) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+
+    return fail_sdk("GetRemoteTransferContentsCompressedDataFile", error);
 }
 
 int32_t tether_pull_content(uint32_t slot, uint32_t content_id, uint32_t file_id,

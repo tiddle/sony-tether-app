@@ -28,6 +28,24 @@ pub enum Transport {
     Network,
 }
 
+impl Transport {
+    /// For the status line. The distinction is not cosmetic: a network transfer is several
+    /// times slower than a cable, and the label is how somebody knows which one they are
+    /// waiting on.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Usb => "USB",
+            Self::Network => "Wi-Fi",
+        }
+    }
+}
+
+impl std::fmt::Display for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// What a connected body told us about itself, and what this session can do with it.
 #[derive(Clone, Debug)]
 pub struct CameraInfo {

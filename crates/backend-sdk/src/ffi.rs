@@ -20,7 +20,7 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 9;
+pub const ABI_VERSION: i32 = 10;
 
 /// Largest manifest of cameras we will read. Far more than a tether rig needs.
 const ENUM_BUFFER: usize = 16 * 1024;
@@ -52,6 +52,8 @@ type PullFn = unsafe extern "C" fn(u32, u32, u32, *const c_char, *const c_char) 
 type PostViewFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_int) -> c_int;
 type LiveViewStatusFn = unsafe extern "C" fn() -> c_int;
 type SetSaveInfoFn = unsafe extern "C" fn(*const c_char) -> c_int;
+type PullPreviewFn =
+    unsafe extern "C" fn(u32, u32, u32, c_int, *const c_char, *const c_char) -> c_int;
 type SetCredentialsFn = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
 type LiveViewProbeFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_char, c_int) -> c_int;
 type LastErrorFn = unsafe extern "C" fn() -> *const c_char;
@@ -273,6 +275,7 @@ pub struct Shim {
     set_save_info: SetSaveInfoFn,
     live_view_probe: LiveViewProbeFn,
     set_credentials: SetCredentialsFn,
+    pull_preview: PullPreviewFn,
     live_view_info: LiveViewInfoFn,
     live_view: LiveViewFn,
     focus_lock: FocusLockFn,
@@ -358,6 +361,7 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
         set_save_info: fetch(&library, b"tether_set_save_info\0")?,
         live_view_probe: fetch(&library, b"tether_live_view_probe\0")?,
         set_credentials: fetch(&library, b"tether_set_credentials\0")?,
+        pull_preview: fetch(&library, b"tether_pull_preview\0")?,
         live_view_info: fetch(&library, b"tether_live_view_info\0")?,
         live_view: fetch(&library, b"tether_live_view\0")?,
         focus_lock: fetch(&library, b"tether_focus_lock\0")?,
@@ -645,6 +649,38 @@ impl Shim {
             )
         };
         self.check(code, "tether_pull_content")
+    }
+
+    /// Copy a small preview of one item: `kind` 1 is a thumbnail, 2 is a screennail.
+    ///
+    /// The original is tens of megabytes over a medium Sony themselves describe as slow.
+    /// A screennail is screen-sized, arrives in about a second, and is enough to judge the
+    /// shot while the original is still coming.
+    pub fn pull_preview(
+        &self,
+        entry: &ContentEntry,
+        kind: i32,
+        dir: &Path,
+        name: &str,
+    ) -> Result<()> {
+        let dir_text = dir.to_string_lossy().to_string();
+        let dir_c = CString::new(dir_text.as_str()).map_err(|_| {
+            TetherError::Config("the preview folder contains a NUL byte".to_owned())
+        })?;
+        let name_c = CString::new(name)
+            .map_err(|_| TetherError::Config("the preview name contains a NUL byte".to_owned()))?;
+
+        let code = unsafe {
+            (self.pull_preview)(
+                entry.slot,
+                entry.content_id,
+                entry.file_id,
+                kind,
+                dir_c.as_ptr(),
+                name_c.as_ptr(),
+            )
+        };
+        self.check(code, "tether_pull_preview")
     }
 
     /// Credentials for a wireless camera. Empty strings mean none, which is USB.

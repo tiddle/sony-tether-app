@@ -31,6 +31,14 @@ pub trait CameraBackend: Send {
     /// out what is new by comparing with what has already been fetched.
     fn list_contents(&self) -> Result<Vec<CapturedImage>>;
 
+    /// Start copying a small preview of one capture to `dest`, a full file path chosen by
+    /// the caller.
+    ///
+    /// Optional in spirit but not in signature: a backend that cannot produce previews
+    /// returns an error, and the app carries on to the full file. The point is to show
+    /// something within a second rather than waiting for tens of megabytes.
+    fn download_preview(&mut self, image: &CapturedImage, dest: &Path) -> Result<()>;
+
     /// Start copying one capture to `dest`, a full file path chosen by the caller.
     ///
     /// Returns once the camera has been asked. The copy itself is asynchronous:

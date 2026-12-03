@@ -570,6 +570,30 @@ impl CameraBackend for SdkBackend {
         Ok(captures)
     }
 
+    fn download_preview(&mut self, image: &CapturedImage, dest: &std::path::Path) -> Result<()> {
+        let shim = Self::live_shim()?;
+
+        let (slot, content_id, file_id) = ffi::unpack_content(image.handle);
+        let dir = dest
+            .parent()
+            .ok_or_else(|| TetherError::Config(format!("{} has no folder", dest.display())))?;
+        let name = dest
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .ok_or_else(|| TetherError::Config(format!("{} has no file name", dest.display())))?;
+
+        let entry = ffi::ContentEntry {
+            slot,
+            content_id,
+            file_id,
+            name: name.clone(),
+            size: image.size_bytes,
+        };
+
+        // 2 is the screennail: screen-sized, not a postage stamp.
+        shim.pull_preview(&entry, 2, dir, &name)
+    }
+
     fn download(&mut self, image: &CapturedImage, dest: &std::path::Path) -> Result<()> {
         let shim = Self::live_shim()?;
 

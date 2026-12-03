@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 9
+#define TETHER_SHIM_ABI_VERSION 10
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -129,6 +129,18 @@ TETHER_EXPORT int32_t tether_contents_json(char* buf, int32_t len);
  */
 TETHER_EXPORT int32_t tether_post_view(uint8_t* buf, int32_t len,
                                        int32_t* out_size);
+
+/*
+ * Copy a small preview of one item instead of the original: 1 for a thumbnail, 2 for a
+ * "screennail", which is screen-sized.
+ *
+ * This is what makes a shot appear quickly over Wi-Fi. The original is tens of megabytes
+ * and the medium is slow; the preview is a fraction of that and arrives in about the time
+ * the shutter takes to feel finished.
+ */
+TETHER_EXPORT int32_t tether_pull_preview(uint32_t slot, uint32_t content_id,
+                                          uint32_t file_id, int32_t kind,
+                                          const char* dir, const char* name);
 
 /*
  * Start copying one item to `dir`/`name`. Asynchronous: progress and completion

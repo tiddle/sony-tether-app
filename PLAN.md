@@ -218,7 +218,7 @@ calls that are failing. So the shelved plan still delivers:
 | | |
 |---|---|
 | Image capture preview | The shot just taken appears, and **only** the shot just taken: the camera's post-view if it arrives, otherwise the file once it has downloaded. Nothing is loaded at startup, and the folder is not scanned, because a preview of last week's photograph is worse than no preview |
-| Download and review | Files land in the session folder, with the full list and the Last capture tab |
+| Download and review | Files land in the session folder, with the full list and the preview |
 | Wireless | Fully supported on this body; the API work is written up in [docs/m1-binding.md](docs/m1-binding.md), so it is writing code rather than research |
 
 Priorities after the two attempts: **M3** (unplug handling, and the SDK in its own
