@@ -102,6 +102,17 @@ pub struct TetherApp {
     /// When the card was last listed, so the same answer is not fetched twice.
     last_listing: Option<std::time::Instant>,
 
+    /// Photographs the camera would not hand over yet, and how often each has been tried.
+    ///
+    /// `GetContentsDataDisable` means "not now": the camera is still writing the file, or
+    /// is busy with its own display after a shutter press. The listing marks an item seen
+    /// as soon as it appears, so a failed fetch used to be the end of it — the photograph
+    /// was silently never fetched. This queue gives it another go, a few times, without
+    /// holding up the window.
+    retry_queue: std::collections::VecDeque<CapturedImage>,
+    retry_counts: HashMap<u64, u32>,
+    last_retry: Option<std::time::Instant>,
+
     /// Copies started but not finished: content id to where it is going.
     in_flight: HashMap<u64, PathBuf>,
     /// Small previews in flight, which arrive long before the originals.
@@ -210,6 +221,9 @@ impl TetherApp {
             shot_at: None,
             seen_contents: HashSet::new(),
             last_listing: None,
+            retry_queue: std::collections::VecDeque::new(),
+            retry_counts: HashMap::new(),
+            last_retry: None,
             in_flight: HashMap::new(),
             previews: HashMap::new(),
             shot_clock: None,
@@ -433,8 +447,62 @@ impl TetherApp {
                 self.in_flight.insert(image.handle, path);
                 self.captures.push(CaptureRow { image, saved: None });
             }
-            Err(err) => self.push_log(format!("cannot fetch {}: {err}", image.filename_hint)),
+            Err(err) => {
+                self.push_log(format!("cannot fetch {}: {err}", image.filename_hint));
+                self.queue_retry(image);
+            }
         }
+    }
+
+    /// Ask for this photograph again later, a few times, then give up out loud.
+    fn queue_retry(&mut self, image: CapturedImage) {
+        const MAX_ATTEMPTS: u32 = 6;
+
+        let attempts = {
+            let counter = self.retry_counts.entry(image.handle).or_insert(0);
+            *counter += 1;
+            *counter
+        };
+
+        if attempts > MAX_ATTEMPTS {
+            self.push_log(format!(
+                "giving up on {} after {MAX_ATTEMPTS} attempts; it is on the card and can be \
+                 copied by hand",
+                image.filename_hint
+            ));
+            return;
+        }
+
+        self.push_log(format!(
+            "will ask for {} again (attempt {} of {MAX_ATTEMPTS})",
+            image.filename_hint, attempts
+        ));
+        self.retry_queue.push_back(image);
+    }
+
+    /// One queued photograph per tick, a couple of seconds apart.
+    ///
+    /// One at a time on purpose: each attempt calls into the SDK, and a camera that is busy
+    /// writing a file is not helped by several requests at once.
+    fn pump_retries(&mut self) {
+        if self.retry_queue.is_empty() {
+            return;
+        }
+        if let Some(at) = self.last_retry {
+            if at.elapsed().as_secs_f32() < 2.0 {
+                return;
+            }
+        }
+        if !self.is_connected() {
+            self.retry_queue.clear();
+            return;
+        }
+
+        let Some(image) = self.retry_queue.pop_front() else {
+            return;
+        };
+        self.last_retry = Some(std::time::Instant::now());
+        self.start_download(image);
     }
 
     /// A copy the camera says is finished. Believe it, but check.
@@ -1456,6 +1524,7 @@ impl eframe::App for TetherApp {
 
         self.pump_card_listing();
         self.pump_after_shutter();
+        self.pump_retries();
 
         if self.is_connected() {
             // Live view arrives on a backend thread; keep the UI polling.

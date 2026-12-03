@@ -88,6 +88,8 @@ none has been watched working:
 |---|---|---|
 | Disconnect on its own thread | The hang was the drawing thread doing the teardown; the teardown is now elsewhere | Disconnecting over Wi-Fi without the window freezing |
 | Keeping the session through a card error | The camera was connected; only the listing failed | A shot after `0x00008D06` still arriving, instead of previews stopping |
+| The lock-free callback path | The deadlock was two locks and one thread; one of them is gone | A manual shutter press over Wi-Fi, with no freeze and no lost shot |
+| Retrying a photograph the camera was not ready to send | `GetContentsDataDisable` means "not now", and the app now asks again | A shot appearing a few seconds late instead of never |
 | The whole file listing, unchanged from Sony's sample | It is the vendor's own call, and the only change was reverted on suspicion | A card listing with no `ContentsInfoParseFailed` |
 | Searching for a camera three times instead of once | Network discovery is lossy, and one three-second window is a coin flip | A Wi-Fi connection succeeding, with three attempts or fewer in the log |
 | Advice that matches the transport | Unknown until it fails, which is the point: the message is the diagnostic | A wireless failure that talks about the firewall rather than the cable |
@@ -95,6 +97,29 @@ none has been watched working:
 The first two were prompted by reports from the camera, and the reports were against the
 release before them. So they are **answers that have not been tested**, and the honest
 thing is to say so rather than to call them fixed.
+
+## A deadlock that read as a crash
+
+Reported as the app crashing when a photograph was taken on the camera over Wi-Fi. Nothing
+crashed: the app deadlocked.
+
+Every entry point into the shim holds `g_mutex` for the duration of its call into Sony's
+SDK. Several hold it for seconds, retrying a camera that is busy writing a file — which is
+the state a manual shutter press puts it in. The SDK delivers its notifications from inside
+those calls, and the callback took the same lock to read two pointers.
+
+Callback thread waits for a lock held by a thread that cannot release it until the SDK
+returns. The SDK waits for the callback. The window stops repainting, Windows offers to
+close it, and the log simply stops.
+
+Fixed by reading those two pointers as atomics and routing everything through one
+lock-free helper. Guarded by a test that reads the C++ and fails if a lock reappears in the
+callback path, proved by reintroducing the lock and watching the test fail.
+
+**The general lesson, which this file exists for:** a lock held across a call into
+third-party code is a lock held across code that may call back into us. The connect path
+already knew this — there is a comment there about releasing the mutex before waiting — and
+the pull path did not.
 
 ## A camera-side parse failure, and what was done about it
 

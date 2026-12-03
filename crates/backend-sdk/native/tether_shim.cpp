@@ -1665,7 +1665,12 @@ int32_t tether_pull_preview(uint32_t slot, uint32_t content_id, uint32_t file_id
         if (error != 0x8D03 && error != 0x8D04 && error != 0x8D05) {
             break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        /*
+         * Short on purpose. This holds `g_mutex`, so every millisecond here is a
+         * millisecond the window is not repainting — and the app now keeps its own queue
+         * and asks again a few times, which costs the window nothing.
+         */
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
 
     return fail_sdk("GetRemoteTransferContentsCompressedDataFile", error);
