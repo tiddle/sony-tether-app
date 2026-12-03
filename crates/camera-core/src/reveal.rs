@@ -55,6 +55,14 @@ pub fn open_command(path: &Path) -> RevealCommand {
 /// Windows and macOS both can. The freedesktop convention has no way to ask, so Linux opens
 /// the containing folder and leaves it at that.
 pub fn reveal_command(path: &Path, folder: &Path) -> RevealCommand {
+    /*
+     * `folder` is only needed where the platform cannot select a file. Saying so once here
+     * is what keeps the Windows and macOS builds warning-free: an unused parameter is an
+     * error under the lint settings CI uses, and it was CI that found this, because the
+     * local lint ran on Linux where the parameter is used.
+     */
+    let _ = folder;
+
     #[cfg(target_os = "windows")]
     {
         /*
@@ -81,6 +89,8 @@ pub fn reveal_command(path: &Path, folder: &Path) -> RevealCommand {
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
+        // No way to ask for the file, so the folder is opened instead and `path` is
+        // deliberately unused. Same reason as above, in the other direction.
         let _ = path;
         open_command(folder)
     }

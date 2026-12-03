@@ -28,6 +28,18 @@ Both should be clean. If your change touches a camera path, say in the pull requ
 - Everything that crosses the `CameraBackend` trait must be plain, serialisable data.
 - Unknown camera behaviour is `unverified`, never assumed to work.
 - A disabled control in the UI must say why it is disabled.
+- **Lint for the platform you ship, not the platform you are on.** CI lints and tests on
+  Windows, so a warning that only exists in a `cfg(windows)` branch fails the build — and
+  running the lint locally on Linux says everything is fine. Before pushing anything with
+  platform-conditional code:
+
+  ```sh
+  cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+  cargo check --workspace --target x86_64-pc-windows-msvc
+  ```
+
+  This is not hypothetical: a parameter used only on Linux was an error on Windows, passed
+  every local check, and turned CI red on the commit that was meant to be the release.
 
 ## Releasing: only when asked, and then several things at once
 
