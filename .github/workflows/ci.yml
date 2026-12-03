@@ -42,11 +42,16 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
 
-      - name: Lint camera-independent crates
-        run: cargo clippy -p camera-core -p backend-sdk --all-targets -- -D warnings
+      # The whole workspace, not just the camera crates.
+      #
+      # Linting and testing only camera-core and backend-sdk meant the app's own tests
+      # never ran here. Three of them were written with Windows paths hard-coded and had
+      # been failing on Linux ever since, unnoticed, because nothing ran them.
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test -p camera-core -p backend-sdk
+        run: cargo test --workspace
 
       - name: Build the app
         run: cargo build -p tether-app --locked

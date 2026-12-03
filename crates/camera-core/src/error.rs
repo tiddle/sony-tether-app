@@ -23,6 +23,16 @@ pub enum TetherError {
     #[error("camera reported: {0}")]
     Camera(String),
 
+    /// The camera itself refused the connection while it was being made, and said so
+    /// through a callback rather than through the call's return value.
+    ///
+    /// Its own variant because the right response is different: trying another connection
+    /// mode cannot fix it, and the code is enough to explain what to check. A rejected
+    /// wireless password arrives this way, and it is worth saying so in a sentence rather
+    /// than printing `0x00008216`.
+    #[error("the camera refused the connection (0x{code:08X})")]
+    CameraRefused { code: i32 },
+
     /// The connection itself failed: USB, network, or the session layer.
     #[error("transport error: {0}")]
     Transport(String),

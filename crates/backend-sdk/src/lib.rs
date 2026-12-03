@@ -662,10 +662,40 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
     // and there is no second chance once it has refused.
     if let Ok(slot) = CREDENTIALS.lock() {
         if let Some((user, password)) = slot.as_ref() {
-            match shim.set_credentials(user, password) {
-                Ok(()) if !user.is_empty() => {
-                    say(format!("using the wireless credentials for {user}"));
+            /*
+             * Say what was sent, never the password itself, and say it even when there is
+             * nothing to send.
+             *
+             * An empty settings file and a mistyped password produce the same message from
+             * the camera, and only one of the two is worth retyping. Saying which it is
+             * costs a line and saves a support round trip. This is the check that would
+             * have named 0x8216 before anybody had to decode it.
+             */
+            say(format!(
+                "wireless credentials: user name {}, password {}",
+                if user.is_empty() {
+                    "empty".to_owned()
+                } else {
+                    format!("\"{user}\" ({} characters)", user.chars().count())
+                },
+                if password.is_empty() {
+                    "empty".to_owned()
+                } else {
+                    format!("{} characters", password.chars().count())
                 }
+            ));
+
+            if user.is_empty() || password.is_empty() {
+                say(
+                    "  Wi-Fi Access Point mode has SSH access authentication on by default \
+                     and will refuse this connection. Wi-Fi Direct mode needs no \
+                     credentials. Fill both in from the camera's Network > Network Option \
+                     > Access Authen. Settings."
+                        .to_owned(),
+                );
+            }
+
+            match shim.set_credentials(user, password) {
                 Ok(()) => {}
                 Err(err) => say(format!("could not pass the credentials: {err}")),
             }
@@ -726,6 +756,24 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
             Err(err) => {
                 say(format!("{label} mode refused: {err}"));
                 refusals.push(format!("{label}: {err}"));
+
+                /*
+                 * A refusal from the camera itself ends the loop.
+                 *
+                 * Retrying in another connection mode cannot fix a rejected password, and
+                 * it does real harm: the first attempt took 25 seconds, the second
+                 * produced `CrError_Generic_InvalidHandle` from a transport that had just
+                 * been released, and the window was left with a hex code and no
+                 * explanation. One attempt, one clear reason.
+                 */
+                if let TetherError::CameraRefused { code } = err {
+                    let (summary, advice) = describe_sdk_error(code);
+                    say(advice.to_owned());
+                    shim.release();
+                    return Err(TetherError::Setup(format!(
+                        "{summary}.\n\nThe log says what to check."
+                    )));
+                }
             }
         }
     }
@@ -806,6 +854,99 @@ fn notify_host(event: BackendEvent) {
     }
 }
 
+/// What Sony calls an error code, and what to do about it.
+///
+/// A bare hex number in the window is a puzzle rather than a message. The names come from
+/// `CrError.h`; the advice comes from the times each code has been seen on a real camera,
+/// which is a short list and worth writing down each time it grows.
+///
+/// Returns a short phrase for the status line and a longer explanation for the log, in that
+/// order, because the status line is one line and the log is not.
+fn describe_sdk_error(code: i32) -> (&'static str, &'static str) {
+    match code as u32 {
+        0x8201 => (
+            "the camera refused the connection",
+            "Connect failed outright. Check the cable or the network, and that no other \
+             program is holding the camera.",
+        ),
+        0x8207..=0x8209 => (
+            "the camera stopped answering",
+            "The connection timed out or was lost: the cable, the battery, or the camera \
+             going to sleep. Reconnect and try again.",
+        ),
+        0x820A | 0x820B => (
+            "the camera was busy",
+            "Something else already holds the camera, or it had not finished letting go of \
+             the last session. Wait a few seconds, then connect again.",
+        ),
+        0x8210 => (
+            "another program is already using the camera",
+            "The camera allows one connection at a time. Close other camera software, or \
+             unplug and replug the cable, then try again.",
+        ),
+        0x8211 => (
+            "this camera cannot read its card in this mode",
+            "Shooting still works, but photographs cannot be fetched. Sony's per-model API \
+             table says which modes support transfer; see docs/m1-binding.md.",
+        ),
+        0x8212 => (
+            "the camera does not offer SSH",
+            "Wireless credentials were sent to a camera that does not use them. Wi-Fi Direct \
+             needs no credentials, so clear them if that is the mode in use.",
+        ),
+        0x8213 => (
+            "the camera rejected the credentials as malformed",
+            "The user name or password is empty, or holds a character the camera will not \
+             take. Retype it; the camera's own menu does not accept every keyboard.",
+        ),
+        0x8214 => (
+            "could not reach the camera over the network",
+            "The camera answered discovery but its SSH service did not. Check that Remote \
+             Shooting is on, that the IP address is current, and that no firewall is \
+             blocking the connection — Windows firewall first, per Sony's own list.",
+        ),
+        0x8215 | 0x8216 => (
+            "the camera rejected the wireless user name or password",
+            "The credentials do not match the camera. Check them against the camera's \
+             Network > Network Option > Access Authen. Settings, and set the same values in \
+             the app's Wireless panel — they are stored as wireless_user and \
+             wireless_password in the settings file, whose path is printed in the log at \
+             startup. A settings file created by --config-dir starts with neither. Wi-Fi \
+             Direct mode needs no credentials at all.",
+        ),
+        0x8217 => (
+            "the camera could not set up the wireless connection",
+            "Port forwarding failed on the camera side. Turn Remote Shooting off and on \
+             again, then reconnect.",
+        ),
+        0x8218 => (
+            "could not read the camera's fingerprint",
+            "Wireless Access Point mode needs a fingerprint for its SSH handshake and the \
+             camera did not provide one. Check that SSH support is reported, and see \
+             docs/wireless.md.",
+        ),
+        0x8219 => (
+            "this camera cannot transfer files in this mode",
+            "The connection works but the card cannot be read. Shooting still works.",
+        ),
+        0x8402 => (
+            "a camera command was called before the camera was ready",
+            "This is a fault in the app, not in the camera: a call was made before \
+             OnConnected arrived. Please report it with log.txt.",
+        ),
+        0x8703 => (
+            "the camera driver would not start",
+            "CrError_Adaptor_Create: Sony's USB driver is not installed, or the camera is in \
+             the wrong mode. See docs/windows-setup.md.",
+        ),
+        _ => (
+            "the camera reported an error",
+            "No meaning is recorded for this code yet. The log and Run diagnostics have the \
+             details worth reporting.",
+        ),
+    }
+}
+
 fn forward_event(event: i32, code: i32, detail: String) {
     let mapped = match event {
         ffi::event::CONNECTED => BackendEvent::Log("camera reports connected".to_owned()),
@@ -875,7 +1016,12 @@ fn forward_event(event: i32, code: i32, detail: String) {
              * risking a crash inside code we cannot see.
              */
             end_session();
-            BackendEvent::Error(format!("the camera reported an error (0x{code:08X})"))
+            let (summary, advice) = describe_sdk_error(code);
+            notify_host(BackendEvent::Log(format!(
+                "camera error 0x{code:08X}: {summary}. {advice}"
+            )));
+            // The short form, because this becomes the status line and it is one line.
+            BackendEvent::Error(format!("{summary} (0x{code:08X})"))
         }
         other => BackendEvent::Log(format!("unknown shim event {other}")),
     };
@@ -888,6 +1034,45 @@ fn forward_event(event: i32, code: i32, detail: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wireless_credential_failure_is_explained_rather_than_numbered() {
+        // 0x8216, the code a real camera returned. The whole point is that somebody
+        // reading the window learns what to do, not that the number is formatted tidily.
+        let (summary, advice) = describe_sdk_error(0x8216);
+        assert!(summary.contains("user name or password"), "got: {summary}");
+        assert!(advice.contains("Access Authen"), "got: {advice}");
+        assert!(advice.contains("Wi-Fi Direct"), "got: {advice}");
+
+        // The sibling code, 0x8215, is the same problem seen from the other end.
+        assert_eq!(describe_sdk_error(0x8215).0, summary);
+
+        // Empty credentials are a different fault with different advice: retyping is the
+        // fix, and saying "rejected" would send somebody to the wrong place.
+        let (summary, _) = describe_sdk_error(0x8213);
+        assert!(summary.contains("malformed"), "got: {summary}");
+    }
+
+    #[test]
+    fn every_described_code_says_more_than_the_number() {
+        // Codes seen on a real camera, plus one nobody has written down. None of them may
+        // come back empty: a blank status line is worse than a hex number.
+        for code in [
+            0x8201, 0x8207, 0x8208, 0x820A, 0x820B, 0x8210, 0x8211, 0x8212, 0x8213, 0x8214, 0x8215,
+            0x8216, 0x8217, 0x8218, 0x8219, 0x8402, 0x8703, 0x9999,
+        ] {
+            let (summary, advice) = describe_sdk_error(code);
+            assert!(!summary.is_empty(), "code 0x{code:04X} has no summary");
+            assert!(
+                advice.len() > summary.len(),
+                "code 0x{code:04X}: the log should say more than the status line"
+            );
+        }
+
+        // An unknown code says so, and still points somewhere useful.
+        let (_, advice) = describe_sdk_error(0x9999);
+        assert!(advice.contains("No meaning is recorded"), "got: {advice}");
+    }
 
     #[test]
     fn commands_without_a_session_are_refused() {

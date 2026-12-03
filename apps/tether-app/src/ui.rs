@@ -1373,26 +1373,39 @@ fn same_file_name(path: &Path, reported: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+
+    /// A path as the app would hold it: built with this platform's separator, because
+    /// `Path::file_name` only splits the separator the platform actually uses.
+    ///
+    /// The first version of these tests wrote `C:\\photos\\captures\\DSC07401.JPG` by hand.
+    /// That passes on Windows and fails on Linux, where the whole string is one file name —
+    /// and since CI ran only the camera crates, nothing noticed.
+    fn ours() -> PathBuf {
+        Path::new("photos").join("captures").join("DSC07401.JPG")
+    }
 
     #[test]
     fn a_reported_full_path_matches_the_file_we_asked_for() {
-        let ours = Path::new("C:\\photos\\captures\\DSC07401.JPG");
-        assert!(same_file_name(ours, "DSC07401.JPG"));
-        assert!(same_file_name(ours, "C:\\photos\\captures\\DSC07401.JPG"));
-        assert!(same_file_name(ours, "/photos/captures/DSC07401.JPG"));
+        // The camera reports the path it wrote, in its own shape, in either direction of
+        // slash. All three mean the file we asked for.
+        assert!(same_file_name(&ours(), "DSC07401.JPG"));
+        assert!(same_file_name(
+            &ours(),
+            "C:\\photos\\captures\\DSC07401.JPG"
+        ));
+        assert!(same_file_name(&ours(), "/photos/captures/DSC07401.JPG"));
     }
 
     #[test]
     fn the_comparison_ignores_case_because_windows_does() {
-        let ours = Path::new("C:\\photos\\captures\\DSC07401.JPG");
-        assert!(same_file_name(ours, "dsc07401.jpg"));
+        assert!(same_file_name(&ours(), "dsc07401.jpg"));
     }
 
     #[test]
     fn a_different_photograph_does_not_match() {
-        let ours = Path::new("C:\\photos\\captures\\DSC07401.JPG");
-        assert!(!same_file_name(ours, "DSC07402.JPG"));
-        assert!(!same_file_name(ours, ""));
+        assert!(!same_file_name(&ours(), "DSC07402.JPG"));
+        assert!(!same_file_name(&ours(), ""));
+        // A name that is only a folder must not match by accident.
+        assert!(!same_file_name(&ours(), "captures\\"));
     }
 }

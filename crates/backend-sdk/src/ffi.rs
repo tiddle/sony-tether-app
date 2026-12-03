@@ -20,7 +20,10 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 10;
+pub const ABI_VERSION: i32 = 11;
+
+/// The shim's `TETHER_ERR_CAMERA_REFUSED`: the camera refused the connection itself.
+const CAMERA_REFUSED: i32 = -7;
 
 /// Largest manifest of cameras we will read. Far more than a tether rig needs.
 const ENUM_BUFFER: usize = 16 * 1024;
@@ -52,6 +55,7 @@ type PullFn = unsafe extern "C" fn(u32, u32, u32, *const c_char, *const c_char) 
 type PostViewFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_int) -> c_int;
 type LiveViewStatusFn = unsafe extern "C" fn() -> c_int;
 type SetSaveInfoFn = unsafe extern "C" fn(*const c_char) -> c_int;
+type LastSdkErrorFn = unsafe extern "C" fn() -> c_int;
 type PullPreviewFn =
     unsafe extern "C" fn(u32, u32, u32, c_int, *const c_char, *const c_char) -> c_int;
 type SetCredentialsFn = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
@@ -276,6 +280,7 @@ pub struct Shim {
     live_view_probe: LiveViewProbeFn,
     set_credentials: SetCredentialsFn,
     pull_preview: PullPreviewFn,
+    last_sdk_error: LastSdkErrorFn,
     live_view_info: LiveViewInfoFn,
     live_view: LiveViewFn,
     focus_lock: FocusLockFn,
@@ -362,6 +367,7 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
         live_view_probe: fetch(&library, b"tether_live_view_probe\0")?,
         set_credentials: fetch(&library, b"tether_set_credentials\0")?,
         pull_preview: fetch(&library, b"tether_pull_preview\0")?,
+        last_sdk_error: fetch(&library, b"tether_last_sdk_error\0")?,
         live_view_info: fetch(&library, b"tether_live_view_info\0")?,
         live_view: fetch(&library, b"tether_live_view\0")?,
         focus_lock: fetch(&library, b"tether_focus_lock\0")?,
@@ -651,6 +657,14 @@ impl Shim {
         self.check(code, "tether_pull_content")
     }
 
+    /// The SDK error code behind the last failure, or 0 if there was not one.
+    ///
+    /// Used to turn a code into advice: the words live on this side, where they can be
+    /// read and tested, rather than inside the C++ shim.
+    pub fn last_sdk_error(&self) -> i32 {
+        unsafe { (self.last_sdk_error)() }
+    }
+
     /// Copy a small preview of one item: `kind` 1 is a thumbnail, 2 is a screennail.
     ///
     /// The original is tens of megabytes over a medium Sony themselves describe as slow.
@@ -808,10 +822,18 @@ impl Shim {
 
     fn check(&self, code: i32, what: &str) -> Result<()> {
         if code == OK {
-            Ok(())
-        } else {
-            Err(self.error(what))
+            return Ok(());
         }
+
+        // Mirrors TETHER_ERR_CAMERA_REFUSED in the shim's header. Kept as its own variant
+        // so the caller can stop retrying and explain, rather than retrying a password.
+        if code == CAMERA_REFUSED {
+            return Err(TetherError::CameraRefused {
+                code: self.last_sdk_error(),
+            });
+        }
+
+        Err(self.error(what))
     }
 
     /// Turn a negative return code into something a person can act on.

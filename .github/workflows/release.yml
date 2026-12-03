@@ -84,7 +84,7 @@ jobs:
           cache-on-failure: true
 
       - name: Test
-        run: cargo test -p camera-core -p backend-sdk
+        run: cargo test --workspace
 
       # Assembling an SDK root rather than expecting one: CMake wants
       # <root>/include/CRSDK and <root>/lib, and Sony ships the headers inside
@@ -227,7 +227,7 @@ jobs:
           key: windows-release
 
       - name: Test
-        run: cargo test -p camera-core -p backend-sdk
+        run: cargo test --workspace
 
       - name: Package
         run: cargo xtask release --allow-stub

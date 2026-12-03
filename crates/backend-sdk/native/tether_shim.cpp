@@ -226,6 +226,20 @@ std::condition_variable g_signal;
 bool g_signalled_connected = false;
 bool g_signalled_disconnected = false;
 
+/*
+ * The code from the last `OnError`, or 0.
+ *
+ * The camera reports a refused connection through this callback *after* `Connect` has
+ * already returned success, so waiting for a readiness that is never coming is the only
+ * thing left to do — unless the failure is noticed as it arrives, which is what this is
+ * for. A rejected wireless password took 25 seconds of silence, then a pointless second
+ * attempt, before anybody was told anything.
+ */
+CrInt32u g_signalled_error = 0;
+
+/* The SDK code behind the last failure, for the caller to turn into advice. */
+int32_t g_last_sdk_error = 0;
+
 int32_t fail(int32_t code, const std::string& message) {
     g_state.last_error = message;
     return code;
@@ -248,41 +262,70 @@ constexpr int kDefaultConnectTimeoutSeconds = 20;
  * values themselves are just an API detail. Only the families and the codes we can
  * plausibly run into are here.
  */
+/*
+ * The name Sony gives an error code.
+ *
+ * The cases name the SDK's own constants rather than their numeric values, so the compiler
+ * checks every one of them. Writing the numbers by hand was how the whole SSH family came
+ * to be missing: the values were never wrong, they were simply never listed, and a
+ * wireless failure arrived in the window as a bare hex number that had to be looked up in
+ * Sony's header by hand.
+ *
+ * Two entries in that header are aliases of the same value and cannot both appear here;
+ * the corrected spelling is used where Sony provides one.
+ */
 const char* error_name(SCRSDK::CrError error) {
     switch (static_cast<unsigned>(error)) {
-        case 0x8100: return "CrError_File";
-        case 0x8200: return "CrError_Connect_Unknown";
-        case 0x8201: return "CrError_Connect_Connect";
-        case 0x8202: return "CrError_Connect_ConnectIP";
-        case 0x8203: return "CrError_Connect_Release";
-        case 0x8204: return "CrError_Connect_GetProperty";
-        case 0x8205: return "CrError_Connect_SendCommand";
-        case 0x8207: return "CrError_Connect_Disconnected";
-        case 0x8300: return "CrError_Memory";
-        case 0x8400: return "CrError_Api_Unknown";
-        case 0x8401: return "CrError_Api_Insufficient";
-        case 0x8402: return "CrError_Api_InvalidCalled";
-        case 0x8403: return "CrError_Api_NoApplicableInformation";
-        case 0x8404: return "CrError_Api_OutOfModelList";
-        case 0x8405: return "CrError_Api_NotSupportModelOfUSB";
-        case 0x8406: return "CrError_Api_NotSupportModelOfEthernet";
-        case 0x8407: return "CrError_Api_InvalidSerialNumber";
-        case 0x8500: return "CrError_Init";
-        case 0x8600: return "CrError_Polling";
-        case 0x8700: return "CrError_Adaptor_Unknown";
-        case 0x8701: return "CrError_Adaptor_InvalidProperty";
-        case 0x8702: return "CrError_Adaptor_GetInfo";
-        case 0x8703: return "CrError_Adaptor_Create";
-        case 0x8704: return "CrError_Adaptor_SendCommand";
-        case 0x8706: return "CrError_Adaptor_CreateDevice";
-        case 0x8800: return "CrError_Device";
-        case 0x8C00: return "CrError_Contents";
-        case 0x8D00: return "CrError_RemoteTransfer_Unknown";
-        case 0x8D01: return "CrError_RemoteTransfer_VideoFileNotSupported";
-        case 0x8D02: return "CrError_RemoteTransfer_ContentNotFound";
-        case 0x8D03: return "CrError_RemoteTransfer_GetContentsDataDisable";
-        case 0x8D04: return "CrError_RemoteTransfer_StatusError";
-        case 0x8D05: return "CrError_RemoteTransfer_GetContentsInfoListProcessing";
+        case SCRSDK::CrError_File: return "CrError_File";
+        case SCRSDK::CrError_Connect_Unknown: return "CrError_Connect_Unknown";
+        case SCRSDK::CrError_Connect_Connect: return "CrError_Connect_Connect";
+        case SCRSDK::CrError_Connect_ConnectIP: return "CrError_Connect_ConnectIP";
+        case SCRSDK::CrError_Connect_Release: return "CrError_Connect_Release";
+        case SCRSDK::CrError_Connect_GetProperty: return "CrError_Connect_GetProperty";
+        case SCRSDK::CrError_Connect_SendCommand: return "CrError_Connect_SendCommand";
+        case SCRSDK::CrError_Connect_HandlePlugin: return "CrError_Connect_HandlePlugin";
+        case SCRSDK::CrError_Connect_Disconnected: return "CrError_Connect_Disconnected";
+        case SCRSDK::CrError_Connect_TimeOut: return "CrError_Connect_TimeOut";
+        case SCRSDK::CrError_Reconnect_TimeOut: return "CrError_Reconnect_TimeOut";
+        case SCRSDK::CrError_Connect_FailRejected: return "CrError_Connect_FailRejected";
+        case SCRSDK::CrError_Connect_FailBusy: return "CrError_Connect_FailBusy";
+        case SCRSDK::CrError_Connect_FailUnspecified: return "CrError_Connect_FailUnspecified";
+        case SCRSDK::CrError_Connect_Cancel: return "CrError_Connect_Cancel";
+        case SCRSDK::CrError_Connect_SessionAlreadyOpened: return "CrError_Connect_SessionAlreadyOpened";
+        case SCRSDK::CrError_Connect_ContentsTransfer_NotSupported: return "CrError_Connect_ContentsTransfer_NotSupported";
+        case SCRSDK::CrError_Connect_SSH_NotSupported: return "CrError_Connect_SSH_NotSupported";
+        case SCRSDK::CrError_Connect_SSH_InvalidParameter: return "CrError_Connect_SSH_InvalidParameter";
+        case SCRSDK::CrError_Connect_SSH_ServerConnectFailed: return "CrError_Connect_SSH_ServerConnectFailed";
+        case SCRSDK::CrError_Connect_SSH_ServerAuthenticationFailed: return "CrError_Connect_SSH_ServerAuthenticationFailed";
+        case SCRSDK::CrError_Connect_SSH_UserAuthenticationFailed: return "CrError_Connect_SSH_UserAuthenticationFailed";
+        case SCRSDK::CrError_Connect_SSH_PortForwardFailed: return "CrError_Connect_SSH_PortForwardFailed";
+        case SCRSDK::CrError_Connect_SSH_GetFingerprintFailed: return "CrError_Connect_SSH_GetFingerprintFailed";
+        case SCRSDK::CrError_Connect_RemoteTransfer_NotSupported: return "CrError_Connect_RemoteTransfer_NotSupported";
+        case SCRSDK::CrError_Memory: return "CrError_Memory";
+        case SCRSDK::CrError_Api_Unknown: return "CrError_Api_Unknown";
+        case SCRSDK::CrError_Api_Insufficient: return "CrError_Api_Insufficient";
+        case SCRSDK::CrError_Api_InvalidCalled: return "CrError_Api_InvalidCalled";
+        case SCRSDK::CrError_Api_NoApplicableInformation: return "CrError_Api_NoApplicableInformation";
+        case SCRSDK::CrError_Api_OutOfModelList: return "CrError_Api_OutOfModelList";
+        case SCRSDK::CrError_Api_NotSupportModelOfUSB: return "CrError_Api_NotSupportModelOfUSB";
+        case SCRSDK::CrError_Api_NotSupportModelOfEthernet: return "CrError_Api_NotSupportModelOfEthernet";
+        case SCRSDK::CrError_Api_InvalidSerialNumber: return "CrError_Api_InvalidSerialNumber";
+        case SCRSDK::CrError_Init: return "CrError_Init";
+        case SCRSDK::CrError_Polling: return "CrError_Polling";
+        case SCRSDK::CrError_Adaptor_Unknown: return "CrError_Adaptor_Unknown";
+        case SCRSDK::CrError_Adaptor_InvalidProperty: return "CrError_Adaptor_InvalidProperty";
+        case SCRSDK::CrError_Adaptor_GetInfo: return "CrError_Adaptor_GetInfo";
+        case SCRSDK::CrError_Adaptor_Create: return "CrError_Adaptor_Create";
+        case SCRSDK::CrError_Adaptor_SendCommand: return "CrError_Adaptor_SendCommand";
+        case SCRSDK::CrError_Adaptor_CreateDevice: return "CrError_Adaptor_CreateDevice";
+        case SCRSDK::CrError_Device: return "CrError_Device";
+        case SCRSDK::CrError_Contents: return "CrError_Contents";
+        case SCRSDK::CrError_RemoteTransfer_Unknown: return "CrError_RemoteTransfer_Unknown";
+        case SCRSDK::CrError_RemoteTransfer_VideoFileNotSupported: return "CrError_RemoteTransfer_VideoFileNotSupported";
+        case SCRSDK::CrError_RemoteTransfer_ContentNotFound: return "CrError_RemoteTransfer_ContentNotFound";
+        case SCRSDK::CrError_RemoteTransfer_GetContentsDataDisable: return "CrError_RemoteTransfer_GetContentsDataDisable";
+        case SCRSDK::CrError_RemoteTransfer_StatusError: return "CrError_RemoteTransfer_StatusError";
+        case SCRSDK::CrError_RemoteTransfer_GetContentsInfoListProcessing: return "CrError_RemoteTransfer_GetContentsInfoListProcessing";
         default: return nullptr;
     }
 }
@@ -469,6 +512,13 @@ public:
 
     void OnError(CrInt32u error) override {
         announce("OnError");
+        {
+            /* Wake up a connect that is waiting for readiness which this error has just
+               made impossible. */
+            std::lock_guard<std::mutex> signal_lock(g_signal_mutex);
+            g_signalled_error = error;
+        }
+        g_signal.notify_all();
         emit(TETHER_EV_ERROR, static_cast<int32_t>(error), "");
     }
 
@@ -737,6 +787,7 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
         std::lock_guard<std::mutex> signal_lock(g_signal_mutex);
         g_signalled_connected = false;
         g_signalled_disconnected = false;
+        g_signalled_error = 0;
     }
 
     /*
@@ -777,8 +828,10 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
             timeout_seconds > 0 ? timeout_seconds : kDefaultConnectTimeoutSeconds;
         const bool ready = g_signal.wait_for(
             signal_lock, std::chrono::seconds(seconds), [] {
-                return g_signalled_connected || g_signalled_disconnected;
+                return g_signalled_connected || g_signalled_disconnected ||
+                       g_signalled_error != 0;
             });
+        const CrInt32u refusal = g_signalled_error;
 
         const auto waited_ms = static_cast<long long>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -825,6 +878,23 @@ int32_t tether_connect(int32_t index, tether_event_cb cb, void* user,
              */
             g_state.notify = nullptr;
             g_state.user = nullptr;
+
+            /*
+             * A refusal from the camera is final and is reported as its own kind of
+             * failure, so the caller stops rather than trying another connection mode. The
+             * mode is not the problem when a password has been rejected.
+             */
+            if (refusal != 0) {
+                g_last_sdk_error = static_cast<int32_t>(refusal);
+                const char* name = error_name(refusal);
+                char message[256];
+                std::snprintf(message, sizeof(message),
+                              "the camera refused the connection while it was being made: "
+                              "%s (0x%08X)",
+                              name != nullptr ? name : "an unnamed error",
+                              static_cast<unsigned>(refusal));
+                return fail(TETHER_ERR_CAMERA_REFUSED, message);
+            }
 
             return fail(
                 TETHER_ERR_SDK,
@@ -1547,6 +1617,8 @@ int32_t tether_contents_json(char* buf, int32_t len) {
 
     return write_out(buf, len, json);
 }
+
+int32_t tether_last_sdk_error(void) { return g_last_sdk_error; }
 
 int32_t tether_pull_preview(uint32_t slot, uint32_t content_id, uint32_t file_id,
                             int32_t kind, const char* dir, const char* name) {

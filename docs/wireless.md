@@ -74,6 +74,29 @@ Sony lists these, in their order:
 | **VPN** | Turn it off. A VPN on the computer stops the camera being found |
 | **Distance and band** | Within 5 m, Bluetooth off, and 5 GHz if the camera offers it |
 
+## If the camera refuses the credentials
+
+The app says **"the camera rejected the wireless user name or password"** and the log has
+`0x00008216`, which is Sony's `CrError_Connect_SSH_UserAuthenticationFailed`.
+
+The values in the app do not match the values on the camera. Check them in this order:
+
+1. **The camera:** `Network → Network Option → Access Authen. Settings`. The user name is
+   usually `sony`; the password is whatever the camera is showing there.
+2. **The app:** the Wireless panel in the side panel, or `wireless_user` and
+   `wireless_password` in the settings file. The log prints which file that is, at startup.
+3. **If either is empty**, the connection cannot complete in Access Point mode. A settings
+   file created by `--config-dir` starts with both empty, so a fresh folder means retyping
+   them.
+
+The log prints whether the credentials were sent, and how long each was — never the
+password itself — so an empty one is visible at a glance rather than after a camera round
+trip. The connection also stops at the first refusal now, instead of waiting out its
+timeout and then trying a second mode that cannot possibly help.
+
+**Wi-Fi Direct mode needs no credentials at all.** If the camera is its own access point,
+clear both fields rather than inventing values.
+
 ## If the app finds nothing at all
 
 Wireless discovery depends on the computer already being on the same network as the

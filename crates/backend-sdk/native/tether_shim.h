@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 10
+#define TETHER_SHIM_ABI_VERSION 11
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -40,6 +40,14 @@ extern "C" {
 #define TETHER_ERR_SDK (-4)
 #define TETHER_ERR_BUFFER_TOO_SMALL (-5)
 #define TETHER_ERR_BAD_ARGUMENT (-6)
+
+/*
+ * The camera itself refused the connection, and said so through a callback while we were
+ * waiting. Distinct from a generic SDK failure because it is final: retrying another
+ * connection mode cannot fix a rejected password, and doing so costs the caller half a
+ * minute and produces a second, misleading error from a half-released transport.
+ */
+#define TETHER_ERR_CAMERA_REFUSED (-7)
 
 /* Event kinds passed to the callback. */
 enum TetherEvent {
@@ -129,6 +137,15 @@ TETHER_EXPORT int32_t tether_contents_json(char* buf, int32_t len);
  */
 TETHER_EXPORT int32_t tether_post_view(uint8_t* buf, int32_t len,
                                        int32_t* out_size);
+
+/*
+ * The SDK error code behind the last failure, or 0 if the last failure was not the SDK's.
+ *
+ * The caller uses it to turn a code into advice. Handing back the number is better than
+ * formatting advice here: the words belong with the rest of the app's messages, where they
+ * can be read and tested together.
+ */
+TETHER_EXPORT int32_t tether_last_sdk_error(void);
 
 /*
  * Copy a small preview of one item instead of the original: 1 for a thumbnail, 2 for a

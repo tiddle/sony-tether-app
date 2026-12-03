@@ -4,6 +4,38 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
+## 0.2.0-beta.2 — a refused connection explains itself
+
+A camera reported `0x00008216` during a wireless connection and the window showed the
+number and nothing else. That number is `CrError_Connect_SSH_UserAuthenticationFailed`:
+the camera rejected the wireless user name or password.
+
+### Changed
+
+- **A refused connection is explained, not numbered.** The app now names the code and says
+  what to check. The whole SSH family was missing from the shim's name table, so a camera
+  refusal arrived as bare hex and had to be looked up in Sony's header by hand.
+- **The connection stops at the first refusal.** Retrying another connection mode cannot
+  fix a rejected password, and it made things worse: the first attempt sat silent for its
+  full 25-second timeout, and the second produced `CrError_Generic_InvalidHandle` from a
+  transport that had just been released. One attempt, one reason.
+- **A refused connection is reported as soon as it happens**, rather than after the
+  timeout. The camera says so through a callback while the connection is being made, and
+  that is now noticed rather than waited out.
+- **The log says whether wireless credentials were sent**, and how long each was — never
+  the password itself. An empty settings file and a wrong password produce the same message
+  from the camera, and only one of the two is worth retyping.
+- **The shim's error names come from the SDK's own constants** rather than hand-written
+  hex values, so the compiler checks them. Writing the numbers by hand is how the SSH
+  family came to be missing.
+
+### Fixed
+
+- **The app's tests never ran in CI.** Linting and testing covered only `camera-core` and
+  `backend-sdk`, and three tests in the app had been failing on Linux since they were
+  written: they hard-coded Windows paths, which `Path::file_name` cannot split off Linux.
+  Both workflows now cover the whole workspace.
+
 ## 0.2.0-beta.1 — first beta
 
 The first release to be called beta, because the whole path a photographer uses now works
