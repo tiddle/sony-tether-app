@@ -49,6 +49,7 @@ was found and which version, the settings in use, and where captures go. It writ
 | **Wireless is slow** | About twenty seconds for a large file. The preview arrives in about one; the rest is the medium |
 | **No editing or rating** | The app writes files and shows the latest. Library management is somebody else's job |
 | **Wireless credentials are stored in plain text** | `tether.toml` is readable by anything running as you. The camera protocol leaves no other choice |
+| **Windows warns you before it runs** | The app is not code signed, so SmartScreen has nothing to vouch for it. Expected, and `docs/windows-warning.md` explains it, how to verify the download, and what signing would cost |
 
 ## What a report should contain
 

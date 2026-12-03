@@ -53,6 +53,11 @@ whose notes are a list of commit subjects tells the person downloading it nothin
 **One release, one user-facing story.** If the notes need three headings called "also fixed
 this", the changes were not related enough to ship together.
 
+**Mention the Windows warning.** Every release triggers SmartScreen, because the app is
+unsigned. A release whose notes do not say so gets its first reply as "is this a virus?".
+Point at [docs/windows-warning.md](docs/windows-warning.md) and give the SHA256 of the zip,
+which the publish step already writes to `checksums.txt`.
+
 ## Reporting a tethering bug
 
 Include the app's log line for the connected body: model, firmware, and SDK version. Without those three, a tethering bug is not reproducible.

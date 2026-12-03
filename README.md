@@ -150,7 +150,11 @@ SDK. It downloads one zip and runs it.
    [Releases](https://github.com/tiddle/sony-tether-app/releases).
 2. Unzip it somewhere permanent and keep the folder together. Sony's libraries are
    loaded from beside `tether-app.exe`, so the files must stay in the same folder.
-3. Run `tether-app.exe`. `START-HERE.txt` in the folder repeats these steps.
+3. Run `tether-app.exe`. **Windows will warn you the first time** — the app is not code
+   signed, so SmartScreen has nothing to vouch for it. See
+   [docs/windows-warning.md](docs/windows-warning.md) for what that means, how to check the
+   download's checksum before running it, and the signing options.
+   `START-HERE.txt` in the folder repeats these steps.
 4. The first launch shows three notices, which are a condition of Sony's licence.
    Accept them once.
 5. Install the camera driver once — [docs/windows-setup.md](docs/windows-setup.md),
