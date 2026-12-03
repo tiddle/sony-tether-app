@@ -428,11 +428,25 @@ impl TetherApp {
 
         if let Some((handle, path)) = preview {
             self.previews.remove(&handle);
-            let waited = self
-                .shot_clock
-                .map(|at| at.elapsed().as_secs_f32())
-                .unwrap_or(0.0);
-            self.push_log(format!("preview on screen after {waited:.1}s"));
+
+            /*
+             * The time only means something if the shutter was fired from here. When the
+             * camera's own button took the photograph, there is no moment to measure from,
+             * and printing "0.0s" reads as an impossible transfer rather than as a missing
+             * measurement.
+             */
+            match self.shot_clock {
+                Some(at) => self.push_log(format!(
+                    "preview on screen after {:.1}s",
+                    at.elapsed().as_secs_f32()
+                )),
+                None => self.push_log(
+                    "preview on screen (the shutter was fired on the camera, so there is \
+                     nothing to time from)"
+                        .to_owned(),
+                ),
+            }
+
             self.photo.show(Some(path));
             return;
         }

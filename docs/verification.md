@@ -76,6 +76,8 @@ something that was watched happening. `--diagnose` prints the machine's details.
 | Starting up, loading the SDK, initialising, enumerating | **beta.2** | The app runs on the photography PC, reports the SDK it found, and reports "No camera found" over Wi-Fi. That last message is itself evidence: everything before the search worked, and the search is what came back empty |
 | Windows warning about an unsigned program | beta.2 | Reported, and expected. `docs/windows-warning.md` answers it |
 | A settings file placed by `--config-dir` | beta.1 | Run here, not on the photography PC: the folder is created, `tether.toml` is written into it, and the log names the file in use |
+| **The preview arriving before the original** | **beta.3** | `preview on screen after …s` in the log, from a real wireless session. The screen-sized copy is fetched and displayed; the original follows |
+| Wireless connection, for the second time | beta.3 | Connected over Wi-Fi again, and photographs arrived — after the fingerprint length fix, the firewall being allowed, or both |
 
 ### Written but not yet run against a camera
 
@@ -84,14 +86,33 @@ none has been watched working:
 
 | | Why it is expected to work | What would prove it |
 |---|---|---|
-| Preview-first transfer | Sony's sample uses the same call (`GetRemoteContentsCompressedDataFile`, screennail) and it is a far smaller payload | A shot appearing well before its original, with the time in the log |
 | Disconnect on its own thread | The hang was the drawing thread doing the teardown; the teardown is now elsewhere | Disconnecting over Wi-Fi without the window freezing |
+| Keeping the session through a card error | The camera was connected; only the listing failed | A shot after `0x00008D06` still arriving, instead of previews stopping |
+| The whole file listing, unchanged from Sony's sample | It is the vendor's own call, and the only change was reverted on suspicion | A card listing with no `ContentsInfoParseFailed` |
 | Searching for a camera three times instead of once | Network discovery is lossy, and one three-second window is a coin flip | A Wi-Fi connection succeeding, with three attempts or fewer in the log |
 | Advice that matches the transport | Unknown until it fails, which is the point: the message is the diagnostic | A wireless failure that talks about the firewall rather than the cable |
 
 The first two were prompted by reports from the camera, and the reports were against the
 release before them. So they are **answers that have not been tested**, and the honest
 thing is to say so rather than to call them fixed.
+
+## A camera-side parse failure, and what was done about it
+
+`0x00008D06`, `CrError_RemoteTransfer_ContentsInfoParseFailed_Slot1`: the SDK could not
+parse the file list the camera sent. It arrives through `OnError`, asynchronously, so the
+call that asked for the list may have returned success.
+
+Three things happened in response, none of which is proof of a cure:
+
+1. **The listing went back to the whole list.** It had been capped at 32 items in the same
+   release, to save time over Wi-Fi. The change is reverted because the rule here is to copy
+   the vendor's call sequence, and this was our improvement on it.
+2. **A card error no longer ends the session.** That was the part that made it look like a
+   hang, and it was wrong regardless of the cause.
+3. **It is named and explained** rather than reported as an unknown code.
+
+If it happens again with the listing back to standard, it is the camera and the SDK
+disagreeing rather than anything here, and the next step is to ask Sony with the log.
 
 ## What is still not covered
 

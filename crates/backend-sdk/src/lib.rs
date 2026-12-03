@@ -875,6 +875,33 @@ fn notify_host(event: BackendEvent) {
     }
 }
 
+/// Does this error mean the session is over, or only that one operation failed?
+///
+/// `OnError` carries two quite different things and we were treating them as one: "the
+/// camera has gone" and "that card listing did not parse". A parse failure ended the session
+/// — so a perfectly good connection was declared dead, every later call was refused, and the
+/// app looked as though it had hung. The camera was still there the whole time.
+fn error_ends_the_session(code: i32) -> bool {
+    match code as u32 {
+        /*
+         * The contents and remote-transfer families are about the card and about one
+         * operation: a listing that would not parse, a transfer the camera was not ready
+         * for, a file that could not be written. None of them say the camera has gone.
+         */
+        0x8100..=0x81FF | 0x8C00..=0x8CFF | 0x8D00..=0x8DFF | 0x9100..=0x91FF | 0x9200..=0x92FF => {
+            false
+        }
+
+        /*
+         * Everything else is taken at its word: the connection, memory, initialisation, the
+         * transport adaptor, the device, and our own misuse of the API. If one of those is
+         * wrong, the session is not worth continuing with, and stopping is what keeps a
+         * crash inside code we cannot see from becoming our problem.
+         */
+        _ => true,
+    }
+}
+
 /// How many times to look for a camera, and how long each look lasts.
 ///
 /// Network discovery is lossy: a camera answers a probe only if it happens to be listening
@@ -999,6 +1026,29 @@ fn describe_sdk_error(code: i32) -> (&'static str, &'static str) {
             "this camera cannot transfer files in this mode",
             "The connection works but the card cannot be read. Shooting still works.",
         ),
+        0x8D03 => (
+            "the camera is not ready to send files yet",
+            "CrError_RemoteTransfer_GetContentsDataDisable: the camera is still busy with \
+             the last operation. The app waits and retries this one; seeing it means the \
+             wait was needed.",
+        ),
+        0x8D04 => (
+            "the camera refused the transfer in its current state",
+            "CrError_RemoteTransfer_StatusError: usually the camera is still writing the \
+             photograph it just took, or a menu on the camera is open. Retried.",
+        ),
+        0x8D05 => (
+            "the camera is still building its file list",
+            "CrError_RemoteTransfer_GetContentsInfoListProcessing: asking again shortly is \
+             the right answer, and the app does.",
+        ),
+        0x8D06 | 0x8D07 => (
+            "the camera's file list could not be read",
+            "CrError_RemoteTransfer_ContentsInfoParseFailed: the camera sent a list the SDK \
+             could not parse. The connection is fine and photographs can still be taken — \
+             this affects listing the card, not shooting. Report it with the log, since it \
+             may be the camera and the SDK disagreeing about a folder.",
+        ),
         0x8402 => (
             "a camera command was called before the camera was ready",
             "This is a fault in the app, not in the camera: a call was made before \
@@ -1080,13 +1130,30 @@ fn forward_event(event: i32, code: i32, detail: String) {
         ffi::event::WARNING => BackendEvent::Log(format!("camera warning 0x{code:08X}")),
         ffi::event::LOG => BackendEvent::Log(detail),
         ffi::event::ERROR => {
+            let (summary, advice) = describe_sdk_error(code);
+
+            if !error_ends_the_session(code) {
+                /*
+                 * The camera is still connected; one operation failed. Say so, keep the
+                 * session, and carry on — the next shot should still arrive.
+                 */
+                notify_host(BackendEvent::Log(format!(
+                    "camera error 0x{code:08X} ({summary}), keeping the connection. {advice}"
+                )));
+                notify_host(BackendEvent::Log(
+                    "  this is about one operation, not the connection: the camera is \
+                     still usable"
+                        .to_owned(),
+                ));
+                return;
+            }
+
             /*
              * A serious error, not a warning. The camera is in an unknown state, and
              * the SDK is least predictable from here, so the session ends rather than
              * risking a crash inside code we cannot see.
              */
             end_session();
-            let (summary, advice) = describe_sdk_error(code);
             notify_host(BackendEvent::Log(format!(
                 "camera error 0x{code:08X}: {summary}. {advice}"
             )));
@@ -1104,6 +1171,33 @@ fn forward_event(event: i32, code: i32, detail: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_error_does_not_end_a_working_connection() {
+        // The one that was reported: the SDK could not parse a file listing. The camera was
+        // connected and working; ending the session there left the app looking hung.
+        assert!(!error_ends_the_session(0x8D06));
+        assert!(!error_ends_the_session(0x8D07));
+
+        // The other card and transfer codes, which are about one operation.
+        for code in [
+            0x8100, 0x8C00, 0x8D00, 0x8D03, 0x8D04, 0x8D05, 0x9100, 0x9200,
+        ] {
+            assert!(
+                !error_ends_the_session(code),
+                "0x{code:08X} is about an operation, not the connection"
+            );
+        }
+
+        // And the ones that really are the end: the connection, the transport adaptor, the
+        // device, initialisation, memory, and our own misuse of the API.
+        for code in [0x8200, 0x8207, 0x8300, 0x8402, 0x8500, 0x8703, 0x8800] {
+            assert!(
+                error_ends_the_session(code),
+                "0x{code:08X} means the session is not worth continuing"
+            );
+        }
+    }
 
     #[test]
     fn the_advice_matches_how_the_photographer_was_connecting() {
@@ -1153,7 +1247,8 @@ mod tests {
         // come back empty: a blank status line is worse than a hex number.
         for code in [
             0x8201, 0x8207, 0x8208, 0x820A, 0x820B, 0x8210, 0x8211, 0x8212, 0x8213, 0x8214, 0x8215,
-            0x8216, 0x8217, 0x8218, 0x8219, 0x8402, 0x8703, 0x9999,
+            0x8216, 0x8217, 0x8218, 0x8219, 0x8402, 0x8703, 0x8D03, 0x8D04, 0x8D05, 0x8D06, 0x8D07,
+            0x9999,
         ] {
             let (summary, advice) = describe_sdk_error(code);
             assert!(!summary.is_empty(), "code 0x{code:04X} has no summary");

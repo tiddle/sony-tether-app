@@ -4,6 +4,23 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
+## Unreleased — for the next build
+
+- **A card error no longer ends a working connection.** The camera reported
+  `0x00008D06` — `CrError_RemoteTransfer_ContentsInfoParseFailed_Slot1`, the SDK failing to
+  parse the card's file list — and the app treated it as fatal: the session was declared
+  dead, every later call was refused, previews stopped, and it looked as though the app had
+  hung. The camera was connected throughout. Errors about the card and about one transfer
+  now keep the session alive and say so.
+- **The file listing goes back to the whole list**, which is what Sony's sample asks for.
+  It had been capped at 32 items to save time over Wi-Fi, and the parse failure above
+  appeared in the same release. Correlation is not proof, but the rule here is to copy the
+  vendor's call sequence rather than improve on it.
+- **`0x00008D06` and `0x00008D07` have names and explanations** rather than being reported
+  as codes nobody has written down.
+- **The preview timing line no longer prints `0.0s`** when the shutter was fired on the
+  camera, where there is no moment to measure from.
+
 ## 0.2.0-beta.3 — a failed search says something
 
 Reported as "no camera found" over Wi-Fi, on a build where the same camera had worked

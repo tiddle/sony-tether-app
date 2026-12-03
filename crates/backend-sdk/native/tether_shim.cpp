@@ -326,6 +326,8 @@ const char* error_name(SCRSDK::CrError error) {
         case SCRSDK::CrError_RemoteTransfer_GetContentsDataDisable: return "CrError_RemoteTransfer_GetContentsDataDisable";
         case SCRSDK::CrError_RemoteTransfer_StatusError: return "CrError_RemoteTransfer_StatusError";
         case SCRSDK::CrError_RemoteTransfer_GetContentsInfoListProcessing: return "CrError_RemoteTransfer_GetContentsInfoListProcessing";
+        case SCRSDK::CrError_RemoteTransfer_ContentsInfoParseFailed_Slot1: return "CrError_RemoteTransfer_ContentsInfoParseFailed_Slot1";
+        case SCRSDK::CrError_RemoteTransfer_ContentsInfoParseFailed_Slot2: return "CrError_RemoteTransfer_ContentsInfoParseFailed_Slot2";
         default: return nullptr;
     }
 }
@@ -1553,11 +1555,16 @@ int32_t tether_contents_json(char* buf, int32_t len) {
         SCRSDK::CrContentsInfo* contents = nullptr;
         CrInt32u content_count = 0;
         /*
-         * Capped at 32 rather than unlimited. This listing runs whenever the camera says
-         * its contents changed, which is once per shot, and over Wi-Fi asking for every
-         * item on the card costs seconds each time for a list we only read the end of.
+         * Zero, meaning the whole list, which is what Sony's own sample asks for.
+         *
+         * This was briefly 32, to save time over Wi-Fi on a listing that runs once per
+         * shot. Then the camera started reporting
+         * `CrError_RemoteTransfer_ContentsInfoParseFailed_Slot1` — the SDK failing to
+         * parse the list it was handed. That is correlation, not proof, but the rule in
+         * docs/verification.md is to copy the vendor's call sequence rather than improve
+         * on it, and the improvement bought a fault we cannot see inside. Reverted.
          */
-        const CrInt32u wanted = 32;
+        const CrInt32u wanted = 0;
         error = SCRSDK::GetRemoteTransferContentsInfoList(
             g_state.handle, slot,
             have_date ? SCRSDK::CrGetContentsInfoListType_Range_Day

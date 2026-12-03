@@ -193,6 +193,21 @@ fn release(args: &[String]) -> Result<(), String> {
     fs::write(staging.join("START-HERE.txt"), readme)
         .map_err(|err| format!("cannot write START-HERE.txt: {err}"))?;
 
+    /*
+     * A hash of every file, plus a script that checks them and then answers the question
+     * SmartScreen is asking.
+     *
+     * Windows warns because the app is not code signed and it has nothing to vouch for it.
+     * Nobody here is going to buy a certificate for a free tether app, so the honest
+     * alternative is to do the checking ourselves: the manifest proves the files are the
+     * ones that were published, and the script clears the mark of the web only after they
+     * match. That is a better answer than "click More info and hope".
+     */
+    copy_into(&staging, Path::new("packaging/verify-package.ps1"))?;
+    let manifest = sha256_manifest(&staging)?;
+    fs::write(staging.join("SHA256SUMS.txt"), manifest)
+        .map_err(|err| format!("cannot write SHA256SUMS.txt: {err}"))?;
+
     let zip_path = Path::new(DIST).join(format!("{staging_name}.zip"));
     let files = collect_files(&staging)?;
     write_zip(&zip_path, &staging, &files)?;
@@ -817,6 +832,29 @@ fn write_zip(zip_path: &Path, source_root: &Path, files: &[PathBuf]) -> Result<(
         .finish()
         .map_err(|err| format!("cannot finish {}: {err}", zip_path.display()))?;
     Ok(())
+}
+
+/// A line per file, `<hash>  <relative path>`, as `sha256sum` writes it.
+///
+/// Every file in the package except this manifest itself, which cannot contain its own
+/// hash. Sorted, so two builds of the same source produce the same file and a diff between
+/// releases shows only what really changed.
+fn sha256_manifest(staging: &Path) -> Result<String, String> {
+    let mut lines = Vec::new();
+    for path in collect_files(staging)? {
+        let name = path
+            .strip_prefix(staging)
+            .map_err(|err| format!("{} is not inside the package: {err}", path.display()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+
+        if name == "SHA256SUMS.txt" {
+            continue;
+        }
+        lines.push(format!("{}  {}", sha256_of(&path)?, name));
+    }
+    lines.sort();
+    Ok(lines.join("\n") + "\n")
 }
 
 fn sha256_of(path: &Path) -> Result<String, String> {
