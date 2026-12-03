@@ -6,6 +6,17 @@ fix to the camera connection.
 
 ## Unreleased — for the next build
 
+- **Buttons to open the folder the photographs are going to.** `Open folder` in the Session
+  panel, and `Show last file` in Captures, which opens the folder with that file selected —
+  Windows and macOS can do that, Linux opens the folder. They report a failure in the log
+  rather than doing nothing, and they work on an empty folder, which is the state a new
+  capture folder is in.
+- **The card listing is timed and shown every time**, not only when it takes over a second.
+  "Would not listing be faster?" is a fair question, and this is the number that answers it.
+- **The card is no longer listed twice per photograph.** A timer and the camera's own
+  "contents changed" report both called it, and on this camera both fire. The listing is the
+  slowest thing the app does over Wi-Fi and it runs on the drawing thread.
+
 - **A card error no longer ends a working connection.** The camera reported
   `0x00008D06` — `CrError_RemoteTransfer_ContentsInfoParseFailed_Slot1`, the SDK failing to
   parse the card's file list — and the app treated it as fatal: the session was declared

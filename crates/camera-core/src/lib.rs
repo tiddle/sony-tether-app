@@ -9,6 +9,7 @@ pub mod capability;
 pub mod config;
 pub mod error;
 pub mod raw;
+pub mod reveal;
 pub mod session;
 pub mod types;
 

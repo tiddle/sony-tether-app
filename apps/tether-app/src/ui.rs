@@ -99,6 +99,9 @@ pub struct TetherApp {
     /// Content ids we have seen, so the same item is not fetched twice. The camera
     /// does not promise an order, so "new" is decided by comparison, not position.
     seen_contents: HashSet<u64>,
+    /// When the card was last listed, so the same answer is not fetched twice.
+    last_listing: Option<std::time::Instant>,
+
     /// Copies started but not finished: content id to where it is going.
     in_flight: HashMap<u64, PathBuf>,
     /// Small previews in flight, which arrive long before the originals.
@@ -206,6 +209,7 @@ impl TetherApp {
             listing_attempts: 0,
             shot_at: None,
             seen_contents: HashSet::new(),
+            last_listing: None,
             in_flight: HashMap::new(),
             previews: HashMap::new(),
             shot_clock: None,
@@ -320,18 +324,41 @@ impl TetherApp {
     /// Called when the camera reports a change rather than on a timer: the SDK
     /// maintains the list and is told by the camera when it grows.
     fn refresh_contents(&mut self) {
+        /*
+         * Ask twice in quick succession and the second answer is the same.
+         *
+         * Two things call this after a shot — a timer, and the camera's own "contents
+         * changed" report — and on this camera both fire. The listing is the slowest thing
+         * the app does over Wi-Fi and it runs on the drawing thread, so paying for it twice
+         * per photograph is worth not doing.
+         */
+        if let Some(at) = self.last_listing {
+            if at.elapsed().as_millis() < 600 {
+                return;
+            }
+        }
+        self.last_listing = Some(std::time::Instant::now());
+
         let started = std::time::Instant::now();
         let contents = match self.backend.list_contents() {
             Ok(contents) => {
-                let took = started.elapsed().as_secs_f32();
-                if took > 1.0 {
-                    // Slow enough to be worth knowing about: this runs on the UI thread
-                    // and is why connecting can feel like it has stopped.
-                    self.push_log(format!(
-                        "reading the card took {took:.1}s for {} item(s)",
-                        contents.len()
-                    ));
-                }
+                /*
+                 * Always reported, not only when slow.
+                 *
+                 * "Would not listing be faster?" is a fair question and this is the number
+                 * that answers it: how long the list takes, and how many items came back.
+                 * It used to be printed only above a second, which hid the ordinary case
+                 * and left the question to guesswork.
+                 *
+                 * The number matters more than it looks, because this call happens on the
+                 * drawing thread: every millisecond here is a millisecond the window is not
+                 * repainting.
+                 */
+                self.push_log(format!(
+                    "listed {} item(s) in {} ms",
+                    contents.len(),
+                    started.elapsed().as_millis()
+                ));
                 contents
             }
             Err(err) => {
@@ -604,6 +631,34 @@ impl TetherApp {
             }
             Err(err) => self.push_log(format!("cannot save settings: {err}")),
         }
+    }
+
+    /// Open the folder captures go to, saying so if it cannot be done.
+    fn open_capture_folder(&mut self) {
+        let folder = self.session.root().to_path_buf();
+
+        // Made first: opening a folder that has never been written to is the common case
+        // right after setting a new one, and an empty folder is a fine answer.
+        if let Err(err) = std::fs::create_dir_all(&folder) {
+            self.push_log(format!("cannot create {}: {err}", folder.display()));
+            return;
+        }
+
+        if let Err(err) = camera_core::reveal::open_folder(&folder) {
+            self.push_log(format!(
+                "could not open {}: {err}. The folder is there; open it by hand.",
+                folder.display()
+            ));
+        }
+    }
+
+    /// Open the folder with this file selected, where the platform can.
+    fn reveal(path: &std::path::Path) {
+        let folder = path
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| path.to_path_buf());
+        let _ = camera_core::reveal::reveal_file(path, &folder);
     }
 
     fn push_log(&mut self, line: String) {
@@ -962,9 +1017,19 @@ impl TetherApp {
             );
         }
 
-        ui.label(
-            egui::RichText::new(format!("files land in {}", self.session.root().display())).weak(),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("files land in {}", self.session.root().display()))
+                    .weak(),
+            );
+            if ui
+                .small_button("Open folder")
+                .on_hover_text("Show this folder in a file manager")
+                .clicked()
+            {
+                self.open_capture_folder();
+            }
+        });
 
         let can_transfer = self
             .info
@@ -1038,10 +1103,31 @@ impl TetherApp {
         if let Some(path) = open {
             self.photo.show(Some(path));
         }
-        ui.add_enabled_ui(!self.captures.is_empty(), |ui| {
-            if ui.button("Save last capture").clicked() {
-                self.save_last_capture();
-            }
+        let saved_last = self.captures.iter().rev().find_map(|row| row.saved.clone());
+
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!self.captures.is_empty(), |ui| {
+                if ui.button("Save last capture").clicked() {
+                    self.save_last_capture();
+                }
+            });
+
+            /*
+             * Two buttons because they answer different questions: "where are my
+             * photographs?" and "where is that one?". Windows and macOS can point at a
+             * particular file; the caller is spared knowing which platform it is on.
+             */
+            ui.add_enabled_ui(saved_last.is_some(), |ui| {
+                if ui
+                    .button("Show last file")
+                    .on_hover_text("Open the folder with the last file selected")
+                    .clicked()
+                {
+                    if let Some(path) = &saved_last {
+                        Self::reveal(&path.clone());
+                    }
+                }
+            });
         });
 
         ui.add_space(8.0);
