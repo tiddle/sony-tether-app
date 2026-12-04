@@ -8,6 +8,22 @@ fix to the camera connection.
 
 Not yet released. Waiting with everything else until one is asked for.
 
+### Fixed
+
+- **The capture list shows what was actually saved, not what the camera said the file was.**
+  In small-copy mode a one-megabyte copy was listed as "12.4 MB" — the size of the original
+  nobody had asked for, and wrong in the direction that makes somebody think the copy failed.
+- **The camera's own preview is no longer fetched while a transfer is running.** That made it
+  the one transfer that ignored the one-at-a-time rule, which is the rule that stops the
+  camera refusing things.
+- **`Save last capture` called the SDK straight from the button**, blocking the window until
+  the camera answered — the note beside it said a worker thread would arrive later, and it
+  has. It is also renamed: in small-copy mode the small copy is *already* saved, so what the
+  button does is fetch the full-size file for that frame. Which is the per-shot version of the
+  option below.
+- **A new connection tries the camera's own preview again**, as the log promises when it says
+  post-view has been switched off for this session.
+
 ### Changed
 
 - **The app fetches the camera's small copy of each photograph, not the full-size file.** A

@@ -154,6 +154,12 @@ enum Status {
 struct CaptureRow {
     image: CapturedImage,
     saved: Option<PathBuf>,
+    /// What actually landed, in bytes, when it is not the file the camera described.
+    ///
+    /// The list showed the camera's file size, so a one-megabyte small copy was listed as
+    /// "12.4 MB" — the size of the original nobody had asked for. Wrong, and wrong in the
+    /// direction that makes somebody think the small copy did not work.
+    saved_size: Option<u64>,
 }
 
 pub struct TetherApp {
@@ -270,11 +276,7 @@ pub struct TetherApp {
     in_flight: HashMap<u64, PathBuf>,
     /// Small previews in flight, which arrive long before the originals.
     previews: HashMap<u64, PathBuf>,
-    /// Small copies that have arrived and are the app's own output, per shot.
-    ///
-    /// Separate from `previews` because these are the deliverable when the full-size file is
-    /// not being fetched: they are saved in the capture folder, not in a scratch subfolder.
-    small_copies: HashMap<u64, PathBuf>,
+
     /// When the shutter was released, kept for timing the transfer. Not cleared, unlike
     /// `shot_at`, because the number is worth having in the log.
     shot_clock: Option<std::time::Instant>,
@@ -401,7 +403,6 @@ impl TetherApp {
             transfers_paused_until: None,
             in_flight: HashMap::new(),
             previews: HashMap::new(),
-            small_copies: HashMap::new(),
             shot_clock: None,
             transfer: None,
             captures: Vec::new(),
@@ -588,7 +589,11 @@ impl TetherApp {
                 self.start_download(image);
             } else {
                 catalogued += 1;
-                self.captures.push(CaptureRow { image, saved: None });
+                self.captures.push(CaptureRow {
+                    image,
+                    saved: None,
+                    saved_size: None,
+                });
             }
         }
 
@@ -639,6 +644,7 @@ impl TetherApp {
             self.captures.push(CaptureRow {
                 image: image.clone(),
                 saved: None,
+                saved_size: None,
             });
         }
 
@@ -779,9 +785,7 @@ impl TetherApp {
                 PullOutcome::Started(queued) => {
                     // The row already exists, put there when the shot was queued.
                     if queued.preview {
-                        self.previews
-                            .insert(queued.image.handle, queued.dest.clone());
-                        self.small_copies.insert(queued.image.handle, queued.dest);
+                        self.previews.insert(queued.image.handle, queued.dest);
                     } else {
                         self.in_flight
                             .insert(queued.image.handle, queued.dest.clone());
@@ -953,13 +957,16 @@ impl TetherApp {
             self.photo.show_with_note(Some(path.clone()), note);
 
             // Saved under its own name in the capture folder, so the list and the buttons
-            // point at something real whichever mode the session is in.
+            // point at something real whichever mode the session is in — and at its own
+            // size, which is what the camera's file size is not.
+            let on_disk = std::fs::metadata(&path).map(|meta| meta.len()).ok();
             if let Some(row) = self
                 .captures
                 .iter_mut()
                 .find(|row| row.image.handle == handle)
             {
                 row.saved = Some(path);
+                row.saved_size = on_disk;
             }
 
             // The transfer is over, so the next one may start. Without this the queue waits
@@ -1047,6 +1054,7 @@ impl TetherApp {
             .find(|row| row.image.handle == handle)
         {
             row.saved = Some(landed.clone());
+            row.saved_size = Some(on_disk);
         }
         self.photo.show_with_note(
             Some(landed),
@@ -1227,31 +1235,21 @@ impl TetherApp {
         }
     }
 
-    /// Save the most recent capture into the session folder.
+    /// Fetch the full-size file for the most recent capture.
     ///
-    /// Blocking on purpose for now: the download worker thread arrives in M2.
+    /// The per-shot version of "also download the full-size file", and always available: the
+    /// small copy is already saved, and this is how the original is fetched for the one frame
+    /// that is worth it.
+    ///
+    /// Through the same queue as everything else. It used to call the SDK straight from the
+    /// button, which blocked the window until the camera answered — the note here said a
+    /// worker thread would arrive later, and it has.
     fn save_last_capture(&mut self) {
         let Some(row) = self.captures.last() else {
             self.push_log("nothing to save: no capture received yet".into());
             return;
         };
         let image = row.image.clone();
-
-        let extension = image
-            .filename_hint
-            .rsplit('.')
-            .next()
-            .filter(|ext| !ext.is_empty() && *ext != image.filename_hint.as_str())
-            .unwrap_or("ARW")
-            .to_uppercase();
-
-        let path = match self.session.peek_path(&extension) {
-            Ok(path) => path,
-            Err(err) => {
-                self.push_log(format!("cannot build a filename: {err}"));
-                return;
-            }
-        };
 
         if let Err(err) = self.session.ensure_root() {
             self.push_log(format!(
@@ -1261,17 +1259,20 @@ impl TetherApp {
             return;
         }
 
-        match self.backend.download(&image, &path) {
-            Ok(()) => {
-                self.session.reserve_through(1);
-                if let Some(row) = self.captures.last_mut() {
-                    row.saved = Some(path.clone());
-                }
-                self.photo.show(Some(path.clone()));
-                self.push_log(format!("saved {}", path.display()));
-            }
-            Err(err) => self.push_log(format!("download failed: {err}")),
-        }
+        self.push_log(format!(
+            "asked for the full-size file of {}",
+            image.filename_hint
+        ));
+
+        // At the front of its queue: somebody pressed a button, so it goes before whatever
+        // else is waiting — but still behind any preview, which is the other rule.
+        self.pending_originals.push_front(Queued {
+            dest: camera_core::session::unique_path(self.session.root(), &image.filename_hint),
+            image,
+            preview: false,
+            not_before: None,
+        });
+        self.pump_transfers();
     }
 
     fn drain_events(&mut self) {
@@ -1318,6 +1319,9 @@ impl TetherApp {
                     self.retry_counts.clear();
                     self.active_transfer = None;
                     self.said_previews_are_off = false;
+                    // A new session may be in another mode, where the camera's own preview
+                    // is a preview. The log promises it is asked for again; this is where.
+                    self.post_view_off = false;
                 }
                 BackendEvent::Disconnected => {
                     self.push_log(
@@ -1388,9 +1392,24 @@ impl TetherApp {
                     }
 
                     /*
-                     * Small enough to be worth having. Fetching it takes a moment and is an
-                     * SDK call, so it happens on its own thread and comes back as
-                     * PostViewImage — never on this one.
+                     * Small enough to be worth having — but not while a transfer is already
+                     * running.
+                     *
+                     * One transfer at a time is the rule everywhere else, and this one used
+                     * to be spawned straight from here, so the camera was asked for two
+                     * things at once. A preview of a shot we already have a small copy of is
+                     * a bonus, not a reason to break that.
+                     */
+                    if self.active_transfer.is_some() {
+                        self.push_log(format!(
+                            "the camera's preview of {filename} can wait; a transfer is running"
+                        ));
+                        return;
+                    }
+
+                    /*
+                     * Fetching it takes a moment and is an SDK call, so it happens on its own
+                     * thread and comes back as PostViewImage — never on this one.
                      */
                     self.push_log(format!(
                         "the camera has a preview of {filename} ({size} bytes); fetching it"
@@ -1424,7 +1443,11 @@ impl TetherApp {
                         "captured {} ({} bytes)",
                         image.filename_hint, image.size_bytes
                     ));
-                    self.captures.push(CaptureRow { image, saved: None });
+                    self.captures.push(CaptureRow {
+                        image,
+                        saved: None,
+                        saved_size: None,
+                    });
                 }
                 BackendEvent::PropertyChanged => {
                     /*
@@ -1701,7 +1724,7 @@ impl TetherApp {
                         let label = format!(
                             "{}  {:.1} MB",
                             row.image.filename_hint,
-                            row.image.size_bytes as f64 / 1_048_576.0
+                            row.saved_size.unwrap_or(row.image.size_bytes) as f64 / 1_048_576.0
                         );
                         let saved = row.saved.clone();
                         let clicked = ui
@@ -1721,7 +1744,14 @@ impl TetherApp {
 
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!self.captures.is_empty(), |ui| {
-                if ui.button("Save last capture").clicked() {
+                if ui
+                    .button("Get full-size file")
+                    .on_hover_text(
+                        "Fetch the original for the most recent shot. The small copy is \
+                         already saved",
+                    )
+                    .clicked()
+                {
                     self.save_last_capture();
                 }
             });
