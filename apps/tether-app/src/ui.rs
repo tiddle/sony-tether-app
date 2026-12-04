@@ -1362,7 +1362,7 @@ impl TetherApp {
                 }
                 BackendEvent::PostView { filename, size } => {
                     if self.post_view_off {
-                        return;
+                        continue;
                     }
 
                     /*
@@ -1398,8 +1398,16 @@ impl TetherApp {
                                     .to_owned(),
                             );
                             self.post_view_off = true;
-                            let _ = backend_sdk::set_post_view(false);
-                            return;
+                            /*
+                             * Turning post-view off is an SDK call, so it goes on its own
+                             * thread like every other call into the camera. It used to run
+                             * here, on the drawing thread — the one place this file is
+                             * otherwise careful to keep clear.
+                             */
+                            std::thread::spawn(|| {
+                                let _ = backend_sdk::set_post_view(false);
+                            });
+                            continue;
                         }
                     }
 
@@ -1416,7 +1424,7 @@ impl TetherApp {
                         self.push_log(format!(
                             "the camera's preview of {filename} can wait; a transfer is running"
                         ));
-                        return;
+                        continue;
                     }
 
                     /*
