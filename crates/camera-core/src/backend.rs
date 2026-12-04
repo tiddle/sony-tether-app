@@ -39,6 +39,20 @@ pub trait CameraBackend: Send {
     /// something within a second rather than waiting for tens of megabytes.
     fn download_preview(&mut self, image: &CapturedImage, dest: &Path) -> Result<()>;
 
+    /// Start copying one item the camera has named itself, given its content handle.
+    ///
+    /// The route that needs no card listing: `OnNotifyContentsTransfer` hands over a handle
+    /// and a file name, and that is all these calls need. `small` asks for the
+    /// reduced-size copy — the same call, one argument different, which is how the preview
+    /// is obtained here rather than through a second API this camera refuses.
+    fn download_by_handle(
+        &mut self,
+        handle: u32,
+        reported_name: &str,
+        dest: &Path,
+        small: bool,
+    ) -> Result<()>;
+
     /// Start copying one capture to `dest`, a full file path chosen by the caller.
     ///
     /// Returns once the camera has been asked. The copy itself is asynchronous:

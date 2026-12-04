@@ -162,6 +162,14 @@ pub struct TetherApp {
     retry_counts: HashMap<(u64, bool), u32>,
     last_retry: Option<std::time::Instant>,
 
+    /// Names already fetched through the camera's own notification.
+    ///
+    /// Both routes can describe the same photograph: the camera names it, and the card
+    /// listing also contains it. Without this, the listing would fetch a second copy of
+    /// everything the handle route already fetched — paying twice for the same file, which
+    /// on a wireless connection is exactly what somebody notices.
+    fetched_names: std::collections::HashSet<String>,
+
     /// The capture time of the newest photograph seen so far.
     ///
     /// "New" means taken after this. The old rule was "not seen before", which is a guess:
@@ -291,6 +299,7 @@ impl TetherApp {
             retry_queue: std::collections::VecDeque::new(),
             retry_counts: HashMap::new(),
             last_retry: None,
+            fetched_names: std::collections::HashSet::new(),
             newest_capture: None,
             preview_refusals: 0,
             previews_available: true,
@@ -476,6 +485,16 @@ impl TetherApp {
             }
             new_items += 1;
 
+            // Already fetched, because the camera named it. Not again.
+            if self
+                .fetched_names
+                .contains(&image.filename_hint.to_lowercase())
+            {
+                catalogued += 1;
+                self.captures.push(CaptureRow { image, saved: None });
+                continue;
+            }
+
             if self.auto_download
                 && fetch_decision(&self.newest_capture, &image.captured, self.baseline_done)
             {
@@ -534,6 +553,61 @@ impl TetherApp {
 
         let path = camera_core::session::unique_path(self.session.root(), &image.filename_hint);
         self.fetch_original(image, path);
+    }
+
+    /// Fetch a photograph the camera named, without listing the card.
+    ///
+    /// Two calls by handle: the reduced-size copy first, because that is what puts a picture
+    /// on screen while a 33 MP file is still crossing the wire, then the file itself. Both
+    /// take the same handle, so neither needs a contents list.
+    fn fetch_by_handle(&mut self, handle: u32, reported_name: &str) {
+        let safe = camera_core::session::safe_file_name(reported_name);
+        self.fetched_names.insert(safe.to_lowercase());
+
+        let image = CapturedImage {
+            // The camera's own handle, kept apart from the packed ids the listing produces.
+            // They are only ever map keys here, and never compared with each other.
+            handle: u64::from(handle) | (1 << 63),
+            filename_hint: safe.clone(),
+            size_bytes: 0,
+            captured: String::new(),
+        };
+
+        if self.previews_available {
+            let preview_dir = self.session.root().join(".previews");
+            if std::fs::create_dir_all(&preview_dir).is_ok() {
+                let dest = preview_dir.join(format!("{safe}-preview.jpg"));
+                match self.backend.download_by_handle(handle, &safe, &dest, true) {
+                    Ok(()) => {
+                        self.previews.insert(image.handle, dest);
+                    }
+                    Err(err) => {
+                        self.push_log(format!("no small copy of {safe}: {err}"));
+                        self.note_preview_refusal(&err.to_string());
+                    }
+                }
+            }
+        }
+
+        let dest = camera_core::session::unique_path(self.session.root(), &safe);
+        match self.backend.download_by_handle(handle, &safe, &dest, false) {
+            Ok(()) => {
+                self.in_flight.insert(image.handle, dest);
+                self.captures.push(CaptureRow { image, saved: None });
+                self.shot_clock = Some(std::time::Instant::now());
+            }
+            Err(err) => {
+                /*
+                 * The handle route did not work, so fall back to the one that has always
+                 * worked: ask the card what it has. It costs a listing, and a listing is
+                 * better than a lost photograph.
+                 */
+                self.push_log(format!(
+                    "cannot fetch {safe} by handle ({err}); listing the card instead"
+                ));
+                self.refresh_contents();
+            }
+        }
     }
 
     /// Ask for the screen-sized copy of one photograph.
@@ -1099,8 +1173,19 @@ impl TetherApp {
                     ));
                     self.captures.push(CaptureRow { image, saved: None });
                 }
+                BackendEvent::NewContent { handle, name } => {
+                    /*
+                     * The camera named a photograph and handed over its handle. Fetch it
+                     * directly: no card listing, and this is the common case for every shot.
+                     */
+                    self.push_log(format!("camera offers {name} (handle {handle})"));
+                    self.fetch_by_handle(handle, &name);
+                }
                 BackendEvent::ContentsChanged { slot, added } => {
-                    self.push_log(format!("camera reports {added} new item(s) in slot {slot}"));
+                    // A count and a slot, no names: the listing is the only way from here.
+                    self.push_log(format!(
+                        "camera reports {added} new item(s) in slot {slot}; listing the card"
+                    ));
                     self.refresh_contents();
                 }
                 BackendEvent::DownloadProgress { filename, percent } => {

@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 11
+#define TETHER_SHIM_ABI_VERSION 12
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -137,6 +137,18 @@ TETHER_EXPORT int32_t tether_contents_json(char* buf, int32_t len);
  */
 TETHER_EXPORT int32_t tether_post_view(uint8_t* buf, int32_t len,
                                        int32_t* out_size);
+
+/*
+ * Copy one item given the content handle the camera itself supplied, asking for the reduced
+ * size when `small` is not zero.
+ *
+ * This is the route that needs no card listing. The camera tells us about a photograph —
+ * `OnNotifyContentsTransfer` carries a handle and a file name — and a handle is all these
+ * calls need. It also takes the size as a parameter, so the small copy is a different
+ * argument to the same call rather than a second call that this camera refuses.
+ */
+TETHER_EXPORT int32_t tether_pull_by_handle(uint32_t handle, int32_t small,
+                                            const char* dir, const char* name);
 
 /*
  * The SDK error code behind the last failure, or 0 if the last failure was not the SDK's.

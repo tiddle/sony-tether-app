@@ -134,6 +134,14 @@ pub enum BackendEvent {
         filename: String,
         size: u64,
     },
+    /// The camera has named a photograph it wants us to have.
+    ///
+    /// Carries the content handle and the file name, which is everything needed to fetch it
+    /// without asking the card for its contents first.
+    NewContent {
+        handle: u32,
+        name: String,
+    },
     /// That picture, fetched. A JPEG, ready to show.
     PostViewImage(Vec<u8>),
     Log(String),

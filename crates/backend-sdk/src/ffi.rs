@@ -20,7 +20,7 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 11;
+pub const ABI_VERSION: i32 = 12;
 
 /// The shim's `TETHER_ERR_CAMERA_REFUSED`: the camera refused the connection itself.
 const CAMERA_REFUSED: i32 = -7;
@@ -56,6 +56,7 @@ type PostViewFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_int) -> c_int;
 type LiveViewStatusFn = unsafe extern "C" fn() -> c_int;
 type SetSaveInfoFn = unsafe extern "C" fn(*const c_char) -> c_int;
 type LastSdkErrorFn = unsafe extern "C" fn() -> c_int;
+type PullByHandleFn = unsafe extern "C" fn(u32, c_int, *const c_char, *const c_char) -> c_int;
 type PullPreviewFn =
     unsafe extern "C" fn(u32, u32, u32, c_int, *const c_char, *const c_char) -> c_int;
 type SetCredentialsFn = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
@@ -287,6 +288,7 @@ pub struct Shim {
     set_credentials: SetCredentialsFn,
     pull_preview: PullPreviewFn,
     last_sdk_error: LastSdkErrorFn,
+    pull_by_handle: PullByHandleFn,
     live_view_info: LiveViewInfoFn,
     live_view: LiveViewFn,
     focus_lock: FocusLockFn,
@@ -374,6 +376,7 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
         set_credentials: fetch(&library, b"tether_set_credentials\0")?,
         pull_preview: fetch(&library, b"tether_pull_preview\0")?,
         last_sdk_error: fetch(&library, b"tether_last_sdk_error\0")?,
+        pull_by_handle: fetch(&library, b"tether_pull_by_handle\0")?,
         live_view_info: fetch(&library, b"tether_live_view_info\0")?,
         live_view: fetch(&library, b"tether_live_view\0")?,
         focus_lock: fetch(&library, b"tether_focus_lock\0")?,
@@ -661,6 +664,27 @@ impl Shim {
             )
         };
         self.check(code, "tether_pull_content")
+    }
+
+    /// Copy one item given a content handle the camera supplied.
+    ///
+    /// `small` asks for the reduced-size copy. No contents list is involved: a handle is
+    /// enough, which is what makes this cheaper than listing the card to learn ids.
+    pub fn pull_by_handle(&self, handle: u32, small: bool, dir: &Path, name: &str) -> Result<()> {
+        let dir_c = CString::new(dir.to_string_lossy().as_bytes())
+            .map_err(|_| TetherError::Config("the folder contains a NUL byte".to_owned()))?;
+        let name_c = CString::new(name)
+            .map_err(|_| TetherError::Config("the name contains a NUL byte".to_owned()))?;
+
+        let code = unsafe {
+            (self.pull_by_handle)(
+                handle,
+                if small { 1 } else { 0 },
+                dir_c.as_ptr(),
+                name_c.as_ptr(),
+            )
+        };
+        self.check(code, "tether_pull_by_handle")
     }
 
     /// The SDK error code behind the last failure, or 0 if there was not one.

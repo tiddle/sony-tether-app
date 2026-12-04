@@ -433,13 +433,22 @@ fetched **without listing anything**, and `SmallSize` gives the small copy in th
 which is what the RemoteTransfer compressed-data call keeps refusing with
 `0x00008D03 GetContentsDataDisable`.
 
-**Unknown, and cheap to find out:** whether it fires. The app already logs every one:
+**Confirmed on the A7 IV:** the notification fires in RemoteTransfer mode, so the route is
+open and is now taken. When the camera names a photograph:
 
-```
-new image on the card: <handle>:<filename>
-```
+1. `GetContentsDetailInfo(handle)` — the documented prerequisite, and where the size and the
+   camera's own file name come from.
+2. `PullContentsFile(handle, SmallSize, …)` for the small copy, then
+   `PullContentsFile(handle, Original, …)` for the file itself.
 
-No such lines in a session means the listing stays. Lines means the route above is open.
+No contents list is involved, and the small copy is the same call with one argument
+different — which is why previews work on this route and did not on the other.
+
+**The listing stays, as the fallback.** Two things still need it: a camera that does not
+send this notification, and any failure of the handle route, which falls back rather than
+losing the photograph. And both routes can describe the same photograph, so the app
+remembers the names it has already fetched — otherwise the listing would fetch a second copy
+of everything.
 
 Two things already reduce the cost of the listing, whatever the answer:
 

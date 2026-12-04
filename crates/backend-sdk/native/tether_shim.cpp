@@ -1652,6 +1652,53 @@ int32_t tether_contents_json(char* buf, int32_t len) {
     return write_out(buf, len, json);
 }
 
+int32_t tether_pull_by_handle(uint32_t handle, int32_t small, const char* dir,
+                              const char* name) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+
+    if (!g_state.connected) {
+        return fail(TETHER_ERR_NOT_CONNECTED, "no camera is connected");
+    }
+    if (dir == nullptr || name == nullptr || *dir == '\0' || *name == '\0') {
+        return fail(TETHER_ERR_BAD_ARGUMENT, "a transfer needs a directory and a name");
+    }
+
+    /*
+     * The details first, because Sony's reference says so: "Only content whose details have
+     * been obtained using the GetContentsDetailInfo function can be specified" for
+     * PullContentsFile. It is also where the size and the camera's own file name come from,
+     * which is worth having in the log when the next call is refused.
+     */
+    SCRSDK::CrMtpContentsInfo info;
+    const SCRSDK::CrError detail_error =
+        SCRSDK::GetContentsDetailInfo(g_state.handle, handle, &info);
+    if (detail_error != 0) {
+        return fail_sdk("GetContentsDetailInfo", detail_error);
+    }
+
+    notify_app(TETHER_EV_LOG, 0,
+               "handle " + std::to_string(handle) + " is " +
+                   std::to_string(static_cast<unsigned long long>(info.contentSize)) +
+                   " bytes, " + std::to_string(info.width) + "x" +
+                   std::to_string(info.height));
+
+    const SCRSDK::CrPropertyStillImageTransSize size =
+        small != 0 ? SCRSDK::CrPropertyStillImageTransSize_SmallSize
+                   : SCRSDK::CrPropertyStillImageTransSize_Original;
+
+    const std::basic_string<CrChar> wide_dir = cr_from_utf8(dir);
+    const std::basic_string<CrChar> wide_name = cr_from_utf8(name);
+
+    const SCRSDK::CrError error = SCRSDK::PullContentsFile(
+        g_state.handle, handle, size, const_cast<CrChar*>(wide_dir.c_str()),
+        const_cast<CrChar*>(wide_name.c_str()));
+    if (error != 0) {
+        return fail_sdk("PullContentsFile", error);
+    }
+
+    return TETHER_OK;
+}
+
 int32_t tether_last_sdk_error(void) { return g_last_sdk_error; }
 
 int32_t tether_pull_preview(uint32_t slot, uint32_t content_id, uint32_t file_id,

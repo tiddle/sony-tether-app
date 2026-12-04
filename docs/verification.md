@@ -90,6 +90,7 @@ none has been watched working:
 | Keeping the session through a card error | The camera was connected; only the listing failed | A shot after `0x00008D06` still arriving, instead of previews stopping |
 | The lock-free callback path | The deadlock was two locks and one thread; one of them is gone | A manual shutter press over Wi-Fi, with no freeze and no lost shot |
 | Retrying a photograph the camera was not ready to send | `GetContentsDataDisable` means "not now", and the app now asks again | A shot appearing a few seconds late instead of never |
+| Fetching by content handle, with no card listing | The camera names the photograph and its handle; `GetContentsDetailInfo` then `PullContentsFile` need nothing else | A session with no listing at all, and the small copy arriving on a camera that refuses the compressed-data call |
 | The whole file listing, unchanged from Sony's sample | It is the vendor's own call, and the only change was reverted on suspicion | A card listing with no `ContentsInfoParseFailed` |
 | Searching for a camera three times instead of once | Network discovery is lossy, and one three-second window is a coin flip | A Wi-Fi connection succeeding, with three attempts or fewer in the log |
 | Advice that matches the transport | Unknown until it fails, which is the point: the message is the diagnostic | A wireless failure that talks about the firewall rather than the cable |

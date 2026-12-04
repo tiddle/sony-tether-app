@@ -611,6 +611,31 @@ impl CameraBackend for SdkBackend {
         shim.pull_preview(&entry, 2, dir, &name)
     }
 
+    fn download_by_handle(
+        &mut self,
+        handle: u32,
+        reported_name: &str,
+        dest: &std::path::Path,
+        small: bool,
+    ) -> Result<()> {
+        let shim = Self::live_shim()?;
+
+        let dir = dest
+            .parent()
+            .ok_or_else(|| TetherError::Config(format!("{} has no folder", dest.display())))?;
+        let name = dest
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .ok_or_else(|| TetherError::Config(format!("{} has no file name", dest.display())))?;
+
+        self.emit(BackendEvent::Log(format!(
+            "fetching {reported_name} by handle {handle}{}",
+            if small { ", small copy" } else { "" }
+        )));
+
+        shim.pull_by_handle(handle, small, dir, &name)
+    }
+
     fn download(&mut self, image: &CapturedImage, dest: &std::path::Path) -> Result<()> {
         let shim = Self::live_shim()?;
 
@@ -1090,7 +1115,20 @@ fn forward_event(event: i32, code: i32, detail: String) {
         }
         ffi::event::PROPERTY_CHANGED => BackendEvent::Log("camera settings changed".to_owned()),
         ffi::event::CONTENTS_TRANSFER => {
-            BackendEvent::Log(format!("new image on the card: {detail}"))
+            /*
+             * "handle:name", as the shim formats it.
+             *
+             * This is the notification that makes the contents list unnecessary: the camera
+             * names the photograph and hands over its handle, which is all the fetch calls
+             * need. The listing stays as the fallback for a camera that does not send this.
+             */
+            match detail.split_once(':') {
+                Some((handle, name)) if !name.is_empty() => BackendEvent::NewContent {
+                    handle: handle.parse().unwrap_or(0),
+                    name: name.to_owned(),
+                },
+                _ => BackendEvent::Log(format!("new image on the card: {detail}")),
+            }
         }
         ffi::event::POST_VIEW => {
             // "file name|size", as the shim formats it.
@@ -1226,6 +1264,40 @@ mod tests {
             },
             None => String::new(),
         }
+    }
+
+    #[test]
+    fn the_camera_naming_a_photograph_is_understood() {
+        /*
+         * The notification that makes the contents list unnecessary: "<handle>:<name>", as
+         * the shim formats it from OnNotifyContentsTransfer. Reading it wrongly is silent —
+         * the app would fall back to listing the card, which is the slow thing this is for —
+         * so it is worth a test.
+         */
+        let parse = |detail: &str| -> Option<(u32, String)> {
+            match detail.split_once(':') {
+                Some((handle, name)) if !name.is_empty() => {
+                    Some((handle.parse().unwrap_or(0), name.to_owned()))
+                }
+                _ => None,
+            }
+        };
+
+        assert_eq!(
+            parse("1234567:DSC07419.JPG"),
+            Some((1234567, "DSC07419.JPG".to_owned()))
+        );
+
+        // A name with a folder in it is still one notification.
+        assert_eq!(
+            parse("42:DCIM/100MSDCF/DSC07419.ARW"),
+            Some((42, "DCIM/100MSDCF/DSC07419.ARW".to_owned()))
+        );
+
+        // Rubbish falls back to the listing rather than being taken for an id.
+        assert_eq!(parse("DSC07419.JPG"), None);
+        assert_eq!(parse("42:"), None);
+        assert_eq!(parse(""), None);
     }
 
     #[test]
