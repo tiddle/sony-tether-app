@@ -665,61 +665,6 @@ impl CameraBackend for SdkBackend {
         Ok(captures)
     }
 
-    fn download_preview(&mut self, image: &CapturedImage, dest: &std::path::Path) -> Result<()> {
-        let shim = Self::live_shim()?;
-
-        let (slot, content_id, file_id) = ffi::unpack_content(image.handle);
-        let dir = dest
-            .parent()
-            .ok_or_else(|| TetherError::Config(format!("{} has no folder", dest.display())))?;
-        let name = dest
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .ok_or_else(|| TetherError::Config(format!("{} has no file name", dest.display())))?;
-
-        let entry = ffi::ContentEntry {
-            captured: image.captured.clone(),
-            slot,
-            content_id,
-            file_id,
-            name: name.clone(),
-            size: image.size_bytes,
-        };
-
-        // 2 is the screennail: screen-sized, not a postage stamp.
-        shim.pull_preview(&entry, 2, dir, &name)
-    }
-
-    fn download(&mut self, image: &CapturedImage, dest: &std::path::Path) -> Result<()> {
-        let shim = Self::live_shim()?;
-
-        let (slot, content_id, file_id) = ffi::unpack_content(image.handle);
-        let dir = dest
-            .parent()
-            .ok_or_else(|| TetherError::Config(format!("{} has no folder", dest.display())))?;
-        let name = dest
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .ok_or_else(|| TetherError::Config(format!("{} has no file name", dest.display())))?;
-
-        let entry = ffi::ContentEntry {
-            captured: image.captured.clone(),
-            slot,
-            content_id,
-            file_id,
-            name: name.clone(),
-            size: image.size_bytes,
-        };
-
-        self.emit(BackendEvent::Log(format!(
-            "fetching {} ({:.1} MB)",
-            name,
-            image.size_bytes as f64 / 1_048_576.0
-        )));
-
-        shim.pull_content(&entry, dir, &name)
-    }
-
     fn properties_json(&self) -> Result<String> {
         let shim = Self::live_shim()?;
         shim.properties_json()
@@ -938,7 +883,7 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
     match shim.enable_post_view(true) {
         Ok(()) => say("the camera will offer its own preview of each shot".to_owned()),
         Err(err) => say(format!(
-            "could not ask for the camera's own previews: {err}. \\
+            "could not ask for the camera's own previews: {err}. \
              Previews will be asked for the other way, which this body refuses more often."
         )),
     }
@@ -1441,7 +1386,7 @@ mod tests {
             Err(TetherError::NotConnected)
         ));
         assert!(matches!(
-            backend.download(
+            pull_content(
                 &CapturedImage {
                     captured: String::new(),
                     handle: 1,

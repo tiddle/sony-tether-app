@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::mpsc::Sender;
 
 use crate::error::Result;
@@ -9,6 +8,10 @@ use crate::types::{BackendEvent, ButtonState, CapturedImage};
 /// Every method is synchronous and every event goes back through the `Sender`
 /// given to [`CameraBackend::connect`]. The implementations push work onto their
 /// own threads; the app must never block its UI thread on this trait.
+///
+/// Starting a copy is deliberately not here. The app begins transfers on worker
+/// threads against a process-wide camera handle, so a backend exposes that as its
+/// own free functions rather than through this `&mut self` interface.
 pub trait CameraBackend: Send {
     /// Stable name for logs, for example `sony-camera-remote-sdk`.
     fn name(&self) -> &'static str;
@@ -30,22 +33,6 @@ pub trait CameraBackend: Send {
     /// what is new. Ordering is the camera's business, so do not rely on it: work
     /// out what is new by comparing with what has already been fetched.
     fn list_contents(&self) -> Result<Vec<CapturedImage>>;
-
-    /// Start copying a small preview of one capture to `dest`, a full file path chosen by
-    /// the caller.
-    ///
-    /// Optional in spirit but not in signature: a backend that cannot produce previews
-    /// returns an error, and the app carries on to the full file. The point is to show
-    /// something within a second rather than waiting for tens of megabytes.
-    fn download_preview(&mut self, image: &CapturedImage, dest: &Path) -> Result<()>;
-
-    /// Start copying one capture to `dest`, a full file path chosen by the caller.
-    ///
-    /// Returns once the camera has been asked. The copy itself is asynchronous:
-    /// progress and completion arrive as [`BackendEvent::DownloadProgress`] and
-    /// [`BackendEvent::DownloadFinished`], because a 33 MP RAW is not something to
-    /// block a thread on.
-    fn download(&mut self, image: &CapturedImage, dest: &Path) -> Result<()>;
 
     /// Every device property the camera reports, as JSON.
     ///
