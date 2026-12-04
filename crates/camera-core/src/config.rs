@@ -55,6 +55,15 @@ pub struct AppConfig {
     /// Prefix for capture file names, as in `capture_0001.ARW`.
     pub filename_prefix: String,
 
+    /// Fetch the full-size file as well as the small copy.
+    ///
+    /// Off by default, because a small copy arrives in about a second over Wi-Fi and a
+    /// 33 MP original takes twenty — and a tethering session is usually about seeing the
+    /// shot, not about the file. On when the whole file is wanted, which is the point at
+    /// which it is worth waiting for.
+    #[serde(default)]
+    pub fetch_originals: bool,
+
     /// Wireless credentials, from the camera's
     /// `Network > Network Option > Access Authen. Settings`. Empty for a USB connection.
     ///
@@ -81,6 +90,7 @@ impl Default for AppConfig {
             sdk_dir: None,
             download_dir: None,
             filename_prefix: "capture".to_owned(),
+            fetch_originals: false,
             wireless_user: String::new(),
             wireless_password: String::new(),
             show_log: true,
@@ -297,6 +307,9 @@ impl AppConfig {
              #                 Leave it out for a captures folder beside the app. A\n\
              #                 relative path is relative to the executable.\n\
              # filename_prefix first part of each file name, as in capture_0001.ARW.\n\
+             # fetch_originals whether to download the full-size file as well as the small\n\
+             #                 copy the camera makes. Off: the small copy only, which is\n\
+             #                 what a tethering session usually wants.\n\
              # show_log        whether the log panel starts visible.\n\
              \n{body}"
         );

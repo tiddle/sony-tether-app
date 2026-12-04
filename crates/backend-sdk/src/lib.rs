@@ -182,6 +182,15 @@ pub fn version() -> &'static str {
     option_env!("TETHER_BUILD_TAG").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
+/// Ask the camera to offer its own preview of each shot, or stop asking.
+///
+/// Turning it off matters: a camera that prepares a full-size image for every shot is doing
+/// work nobody asked for, and on this body that is exactly what it offers.
+pub fn set_post_view(enable: bool) -> Result<()> {
+    let shim = ffi::loaded().ok_or(TetherError::NotConnected)?;
+    shim.enable_post_view(enable)
+}
+
 /// Start a copy of the small version of a photograph, from a thread that is not the app's.
 ///
 /// Free functions rather than methods, like [`fetch_post_view`], because starting a transfer

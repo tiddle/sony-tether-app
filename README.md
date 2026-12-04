@@ -11,8 +11,8 @@ hardware and what was not.
 |---|---|
 | Connect over USB or Wi-Fi | **Live view.** Shelved; see below |
 | Fire the shutter from the app | Burst or bracketed capture from the app |
-| Every new shot fetched automatically, with progress | Deleting or rating on the camera |
-| The shot on screen before the file has finished, from a small copy the camera renders | |
+| Every new shot fetched automatically — **the small copy by default**, the full-size file if you ask for it | Deleting or rating on the camera |
+| The shot on screen in about a second, from a copy the camera renders for a screen | |
 | Full-screen view of the latest shot | |
 | The log written beside the app, so a failure can be reported | |
 

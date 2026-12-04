@@ -71,6 +71,19 @@ fn elide(text: &str, max_chars: usize) -> String {
     shortened
 }
 
+/// Where the camera's small copy of a photograph is saved.
+///
+/// In the capture folder, under a name that says what it is — this is the app's output when
+/// the full-size file is not being fetched, so it belongs beside the photographs rather than
+/// in a scratch folder.
+fn small_copy_path(root: &std::path::Path, filename_hint: &str) -> PathBuf {
+    let stem = std::path::Path::new(filename_hint)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_else(|| filename_hint.to_owned());
+    camera_core::session::unique_path(root, &format!("{stem}-small.jpg"))
+}
+
 /// Should this photograph be fetched?
 ///
 /// The rule the app is meant to follow: **what was taken after connecting**, and nothing
@@ -178,6 +191,9 @@ pub struct TetherApp {
 
     /// Fetch every new photograph as soon as the camera reports it.
     auto_download: bool,
+    /// Fetch the full-size file as well as the small copy. Facebook's "small copy mode",
+    /// which is what a tethering session usually wants and what this defaults to.
+    fetch_originals: bool,
     /// Content ids we have seen, so the same item is not fetched twice. The camera
     /// does not promise an order, so "new" is decided by comparison, not position.
     seen_contents: HashSet<u64>,
@@ -226,6 +242,8 @@ pub struct TetherApp {
     preview_refusals: u32,
     /// Once known, stop asking for small copies at all.
     previews_available: bool,
+    /// Set once the camera has offered a post-view image that turned out to be the file.
+    post_view_off: bool,
     /// Whether the "this camera will not produce a small copy" paragraph has been said.
     ///
     /// It was printed once per refusal, so a burst produced it five times — which is how a
@@ -252,6 +270,11 @@ pub struct TetherApp {
     in_flight: HashMap<u64, PathBuf>,
     /// Small previews in flight, which arrive long before the originals.
     previews: HashMap<u64, PathBuf>,
+    /// Small copies that have arrived and are the app's own output, per shot.
+    ///
+    /// Separate from `previews` because these are the deliverable when the full-size file is
+    /// not being fetched: they are saved in the capture folder, not in a scratch subfolder.
+    small_copies: HashMap<u64, PathBuf>,
     /// When the shutter was released, kept for timing the transfer. Not cleared, unlike
     /// `shot_at`, because the number is worth having in the log.
     shot_clock: Option<std::time::Instant>,
@@ -294,6 +317,8 @@ impl TetherApp {
 
         let config_path = AppConfig::discover_path();
         let (config, config_problem) = AppConfig::load_or_default(&config_path);
+        // Read out before the whole config is moved into the struct below.
+        let fetch_originals = config.fetch_originals;
 
         /*
          * Default the download folder to a `captures` directory beside the app,
@@ -346,6 +371,7 @@ impl TetherApp {
             config_path,
             settings_dirty: false,
             auto_download: true,
+            fetch_originals,
             log_path: log_path.clone(),
             wireless_user_text: wireless_user,
             wireless_password_text: wireless_password,
@@ -367,6 +393,7 @@ impl TetherApp {
             newest_capture: None,
             preview_refusals: 0,
             previews_available: true,
+            post_view_off: false,
             said_previews_are_off: false,
             property_changes: 0,
             last_property_note: None,
@@ -374,6 +401,7 @@ impl TetherApp {
             transfers_paused_until: None,
             in_flight: HashMap::new(),
             previews: HashMap::new(),
+            small_copies: HashMap::new(),
             shot_clock: None,
             transfer: None,
             captures: Vec::new(),
@@ -597,29 +625,41 @@ impl TetherApp {
         }
 
         /*
-         * Queue the preview, then the original — and start nothing here.
+         * The small copy, always — and the file itself only if asked for.
          *
-         * Both used to be started on the spot, so a two-shot burst put four transfers on the
-         * wire at once, and the camera started refusing them. `pump_transfers` starts one at
-         * a time, previews first.
+         * The small copy is what the camera renders for a screen: a second or so over Wi-Fi
+         * against twenty for a 33 MP original. Downloading the original is now a choice
+         * rather than a fact of the session.
          */
-        let preview_dir = self.session.root().join(".previews");
-        if self.previews_available && std::fs::create_dir_all(&preview_dir).is_ok() {
+        if !self
+            .captures
+            .iter()
+            .any(|row| row.image.handle == image.handle)
+        {
+            self.captures.push(CaptureRow {
+                image: image.clone(),
+                saved: None,
+            });
+        }
+
+        if self.previews_available {
             self.pending_previews.push_back(Queued {
-                dest: preview_dir.join(format!("{}-preview.jpg", image.filename_hint)),
+                dest: small_copy_path(self.session.root(), &image.filename_hint),
                 image: image.clone(),
                 preview: true,
                 not_before: None,
             });
         }
 
-        let dest = camera_core::session::unique_path(self.session.root(), &image.filename_hint);
-        self.pending_originals.push_back(Queued {
-            image,
-            dest,
-            preview: false,
-            not_before: None,
-        });
+        if self.fetch_originals {
+            let dest = camera_core::session::unique_path(self.session.root(), &image.filename_hint);
+            self.pending_originals.push_back(Queued {
+                image,
+                dest,
+                preview: false,
+                not_before: None,
+            });
+        }
 
         self.pump_transfers();
     }
@@ -737,15 +777,14 @@ impl TetherApp {
         while let Ok(outcome) = self.pull_rx.try_recv() {
             match outcome {
                 PullOutcome::Started(queued) => {
+                    // The row already exists, put there when the shot was queued.
                     if queued.preview {
-                        self.previews.insert(queued.image.handle, queued.dest);
+                        self.previews
+                            .insert(queued.image.handle, queued.dest.clone());
+                        self.small_copies.insert(queued.image.handle, queued.dest);
                     } else {
                         self.in_flight
                             .insert(queued.image.handle, queued.dest.clone());
-                        self.captures.push(CaptureRow {
-                            image: queued.image,
-                            saved: None,
-                        });
                     }
                 }
                 PullOutcome::Failed {
@@ -905,10 +944,23 @@ impl TetherApp {
                 ),
             }
 
-            self.photo.show_with_note(
-                Some(path),
-                "the camera's preview — a small copy; the file itself is still coming",
-            );
+            let note = if self.fetch_originals {
+                "the camera's preview — a small copy; the file itself is still coming"
+            } else {
+                "the small copy — saved. Tick \"also download the full-size file\" for \
+                 the original"
+            };
+            self.photo.show_with_note(Some(path.clone()), note);
+
+            // Saved under its own name in the capture folder, so the list and the buttons
+            // point at something real whichever mode the session is in.
+            if let Some(row) = self
+                .captures
+                .iter_mut()
+                .find(|row| row.image.handle == handle)
+            {
+                row.saved = Some(path);
+            }
 
             // The transfer is over, so the next one may start. Without this the queue waits
             // out the watchdog and every transfer behind it is thirty seconds late.
@@ -1072,6 +1124,7 @@ impl TetherApp {
     fn save_settings(&mut self) {
         self.config.download_dir = Some(self.session.root().to_path_buf());
         self.config.filename_prefix = self.session.prefix().to_owned();
+        self.config.fetch_originals = self.fetch_originals;
 
         match self.config.save(&self.config_path) {
             Ok(()) => {
@@ -1292,10 +1345,52 @@ impl TetherApp {
                     ));
                 }
                 BackendEvent::PostView { filename, size } => {
+                    if self.post_view_off {
+                        return;
+                    }
+
                     /*
-                     * The camera has its own rendering of the shot ready. Fetching it
-                     * takes a moment and is an SDK call, so it happens on its own
-                     * thread and comes back as PostViewImage — never on this one.
+                     * Check what the camera is offering before fetching it.
+                     *
+                     * The notification carries the size, and the listing already told us the
+                     * size of the file — so this costs nothing and happens before a byte
+                     * moves. On this body, in JPEG mode, the "post-view image" *is* the
+                     * JPEG: 14,402,601 bytes for a 14,402,601-byte file. Fetching that as a
+                     * preview is a twenty-second transfer competing with the second-long one
+                     * it was supposed to replace.
+                     */
+                    let file_size = self
+                        .captures
+                        .iter()
+                        .find(|row| {
+                            same_file_name(
+                                std::path::Path::new(&row.image.filename_hint),
+                                &filename,
+                            )
+                        })
+                        .map(|row| row.image.size_bytes);
+
+                    if let Some(file) = file_size.filter(|size| *size > 0) {
+                        if size.saturating_mul(4) >= file.saturating_mul(3) {
+                            self.push_log(format!(
+                                "the camera's preview of {filename} is {size} bytes and the file \
+                                 is {file}: that is the file, not a preview"
+                            ));
+                            self.push_log(
+                                "  post-view is off for this session, so the camera stops \
+                                 preparing them; the small copy comes the other way"
+                                    .to_owned(),
+                            );
+                            self.post_view_off = true;
+                            let _ = backend_sdk::set_post_view(false);
+                            return;
+                        }
+                    }
+
+                    /*
+                     * Small enough to be worth having. Fetching it takes a moment and is an
+                     * SDK call, so it happens on its own thread and comes back as
+                     * PostViewImage — never on this one.
                      */
                     self.push_log(format!(
                         "the camera has a preview of {filename} ({size} bytes); fetching it"
@@ -1542,6 +1637,19 @@ impl TetherApp {
                 &mut self.auto_download,
                 "Fetch each photograph as it is taken",
             );
+            if ui
+                .checkbox(
+                    &mut self.fetch_originals,
+                    "Also download the full-size file",
+                )
+                .on_hover_text(
+                    "The small copy arrives in about a second; a 33 MP original takes about \
+                     twenty over Wi-Fi. Off, the small copy is what is saved",
+                )
+                .changed()
+            {
+                self.settings_dirty = true;
+            }
         });
         if !can_transfer {
             ui.colored_label(
@@ -2009,6 +2117,28 @@ mod tests {
     /// and since CI ran only the camera crates, nothing noticed.
     fn ours() -> PathBuf {
         Path::new("photos").join("captures").join("DSC07401.JPG")
+    }
+
+    #[test]
+    fn the_small_copy_is_named_after_the_photograph() {
+        let root = std::path::Path::new("/captures");
+
+        // A JPEG keeps its number and says what it is. The extension becomes .jpg because a
+        // small copy is always a JPEG, whatever the original was.
+        assert_eq!(
+            small_copy_path(root, "DSC07463.JPG"),
+            std::path::Path::new("/captures/DSC07463-small.jpg")
+        );
+        assert_eq!(
+            small_copy_path(root, "DSC07463.ARW"),
+            std::path::Path::new("/captures/DSC07463-small.jpg")
+        );
+
+        // A name with no extension still gets one.
+        assert_eq!(
+            small_copy_path(root, "DSC07463"),
+            std::path::Path::new("/captures/DSC07463-small.jpg")
+        );
     }
 
     #[test]
