@@ -4,20 +4,34 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
-## Unreleased — for the next build
+## 0.2.0-beta.10 — the screen fills with each shot
 
-Not yet released. Waiting with everything else until one is asked for.
+For a tethered shoot there is usually somebody standing next to the camera, and a picture that
+turns up the size of a postage stamp is not what they are waiting for.
 
 ### Added
 
-- **Each photograph fills the screen as it arrives.** For a tethered shoot there is usually
-  somebody standing next to the camera, and a picture that turns up the size of a postage
-  stamp is not what they are waiting for. Escape or `F` comes back to the panels, and the next
-  shot fills the screen again; untick **Show each shot full screen** to browse without that
-  happening. Remembered in `tether.toml` as `full_screen_on_shutter`.
+- **Each photograph fills the screen as it arrives.** Escape or `F` comes back to the panels,
+  and the next shot fills the screen again; untick **Show each shot full screen** to browse
+  without that happening. Remembered in `tether.toml` as `full_screen_on_shutter`.
 
   It waits for the picture rather than reacting to the shutter itself, so the screen never
-  fills with the *previous* photograph while the new one is still crossing the wire.
+  fills with the **previous** photograph while the new one is still crossing the wire. All
+  three ways a picture reaches the screen do it: the small copy, the full-size file when it was
+  asked for, and the camera's own post-view rendering when it is small enough to be one.
+
+### Fixed
+
+- **The full-screen note is written once, not once per photograph.** Entering full screen went
+  through the same path as pressing `F`, which explains how to leave — so a burst would have
+  added dozens of identical lines.
+
+### Notes
+
+- **A setting added later defaults the way it is meant to.** Serde's default for a `bool` is
+  `false`, so `full_screen_on_shutter` would have been silently switched *off* for anybody
+  whose `tether.toml` predates it. There is a test that loads a file written before the setting
+  existed and checks both halves of that.
 
 ## 0.2.0-beta.9 — the small copy, and the full-size file when you want it
 
