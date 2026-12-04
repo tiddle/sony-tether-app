@@ -9,4 +9,5 @@ publish = false
 
 [dependencies]
 sha2 = "0.10"
+shim-name = { workspace = true }
 zip = { version = "2", default-features = false, features = ["deflate"] }

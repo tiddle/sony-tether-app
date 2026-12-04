@@ -21,13 +21,7 @@ pub const SDK_DIR_ENV: &str = "TETHER_SDK_DIR";
 pub const MANIFEST_NAME: &str = "manifest.json";
 
 /// The shim we build ourselves. Sony's libraries sit beside it.
-pub const SHIM_FILE: &str = if cfg!(windows) {
-    "tether_sdk_shim.dll"
-} else if cfg!(target_os = "macos") {
-    "libtether_sdk_shim.dylib"
-} else {
-    "libtether_sdk_shim.so"
-};
+pub use shim_name::SHIM_FILE;
 
 /// The schema version this build understands.
 pub const EXPECTED_SCHEMA: u32 = 1;

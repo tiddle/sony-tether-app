@@ -65,7 +65,7 @@ else()
 endif()
 
 # On Windows this produces tether_sdk_shim.dll, and on Linux
-# libtether_sdk_shim.so — which is exactly what backend-sdk/src/ffi.rs looks for.
+# libtether_sdk_shim.so — which is exactly what crates/shim-name/src/lib.rs holds.
 set_target_properties(tether_sdk_shim PROPERTIES
     OUTPUT_NAME "tether_sdk_shim"
     POSITION_INDEPENDENT_CODE ON)

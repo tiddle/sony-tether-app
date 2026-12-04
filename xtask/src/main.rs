@@ -275,22 +275,11 @@ fn release(args: &[String]) -> Result<(), String> {
 
 /// Where `cargo xtask shim` leaves its output.
 fn default_shim_path() -> Option<PathBuf> {
-    let name = shim_file_name();
+    let name = shim_name::SHIM_FILE;
     let base = Path::new("target").join("shim");
     [base.join(name), base.join("Release").join(name)]
         .into_iter()
         .find(|path| path.is_file())
-}
-
-/// The name the Rust loader looks for, per platform.
-fn shim_file_name() -> &'static str {
-    if cfg!(windows) {
-        "tether_sdk_shim.dll"
-    } else if cfg!(target_os = "macos") {
-        "libtether_sdk_shim.dylib"
-    } else {
-        "libtether_sdk_shim.so"
-    }
 }
 
 /// Sony's runtime libraries, as they appear in the SDK package.
@@ -415,7 +404,7 @@ fn shim(args: &[String]) -> Result<(), String> {
     }
 
     let artifact = build_shim(&root)?;
-    let name = shim_file_name();
+    let name = shim_name::SHIM_FILE;
 
     println!("\nbuilt {}", artifact.display());
     let core = sony_runtime_files().first().copied().unwrap_or("Cr_Core");
@@ -468,7 +457,7 @@ fn build_shim(root: &str) -> Result<PathBuf, String> {
         "cmake build",
     )?;
 
-    let name = shim_file_name();
+    let name = shim_name::SHIM_FILE;
     let candidates = [build_dir.join(name), build_dir.join("Release").join(name)];
     candidates
         .into_iter()

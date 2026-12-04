@@ -430,6 +430,7 @@ dependencies = [
  "libloading",
  "serde",
  "serde_json",
+ "shim-name",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -2979,6 +2980,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "shim-name"
+version = "0.2.0"
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4371,6 +4376,7 @@ name = "xtask"
 version = "0.2.0"
 dependencies = [
  "sha2",
+ "shim-name",
  "zip",
 ]
 
