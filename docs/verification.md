@@ -78,6 +78,10 @@ something that was watched happening. `--diagnose` prints the machine's details.
 | A settings file placed by `--config-dir` | beta.1 | Run here, not on the photography PC: the folder is created, `tether.toml` is written into it, and the log names the file in use |
 | **The preview arriving before the original** | **beta.3** | `preview on screen after …s` in the log, from a real wireless session. The screen-sized copy is fetched and displayed; the original follows |
 | Wireless connection, for the second time | beta.3 | Connected over Wi-Fi again, and photographs arrived — after the fingerprint length fix, the firewall being allowed, or both |
+| Photographs fetched without listing the whole card | beta.6 | `catalogued 33 photograph(s) already on the card; not fetching them` at connect, then one fetch per shot afterwards |
+| Waiting when the camera is in a menu | beta.7 | `the camera is not accepting transfers: it is in a menu, or changing mode`, then quiet, then `asking the camera for transfers again` |
+| The camera's own preview being checked before it is fetched | beta.8 | `14,402,601 bytes` offered for a `14,402,601`-byte file, twice for two shots — the post-view image on this body is the JPEG, and the app stopped asking for it |
+| **Small-copy mode** | **beta.9** | Reported working over Wi-Fi: the small copy is what arrives, and the full-size file is fetched only when asked for |
 
 ### Written but not yet run against a camera
 
