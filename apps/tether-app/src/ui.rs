@@ -202,6 +202,8 @@ pub struct TetherApp {
     fetch_originals: bool,
     /// Fill the screen with each new photograph.
     full_screen_on_shutter: bool,
+    /// Whether the "the screen fills with each shot" note has been given.
+    said_full_screen_note: bool,
     /// Set when a new photograph reaches the screen, acted on in `ui` where the context is.
     ///
     /// The event handlers have no `egui::Context`, and asking for a viewport command without
@@ -383,6 +385,7 @@ impl TetherApp {
             auto_download: true,
             fetch_originals,
             full_screen_on_shutter,
+            said_full_screen_note: false,
             wants_full_screen: false,
             log_path: log_path.clone(),
             wireless_user_text: wireless_user,
@@ -2088,7 +2091,25 @@ impl eframe::App for TetherApp {
             && self.full_screen_on_shutter
             && !self.full_screen
         {
-            self.toggle_full_screen(&ctx, true);
+            self.full_screen = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+
+            /*
+             * Once, not once per photograph.
+             *
+             * Going through `toggle_full_screen` put "press Escape or F to leave" in the log
+             * for every shot, which on a burst is dozens of identical lines — the noise this
+             * project has spent three releases removing. Said once, it is an explanation; said
+             * every time, it is a wall.
+             */
+            if !self.said_full_screen_note {
+                self.said_full_screen_note = true;
+                self.push_log(
+                    "full screen: the screen fills with each shot; Escape or F comes back, \
+                     and untick \"Show each shot full screen\" to stop it"
+                        .to_owned(),
+                );
+            }
         }
         if self.full_screen && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.toggle_full_screen(&ctx, false);
