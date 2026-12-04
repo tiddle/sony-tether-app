@@ -176,7 +176,6 @@ pub struct TetherApp {
 
     session: Session,
     folder_text: String,
-    prefix_text: String,
 
     /// Wireless credentials as edited on screen.
     wireless_user_text: String,
@@ -345,7 +344,6 @@ impl TetherApp {
         let wireless_user = config.wireless_user.clone();
         let wireless_password = config.wireless_password.clone();
         let root = config.resolve_download_dir(&exe_dir);
-        let prefix = config.resolve_prefix();
 
         /*
          * Every line also goes to a file beside the executable.
@@ -376,9 +374,8 @@ impl TetherApp {
             info: None,
             capabilities,
             sdk_problem: None,
-            session: Session::new(&root, &prefix),
+            session: Session::new(&root),
             folder_text: root.display().to_string(),
-            prefix_text: prefix,
             config,
             config_path,
             settings_dirty: false,
@@ -1146,7 +1143,6 @@ impl TetherApp {
     /// Copy what the panels say into the settings file.
     fn save_settings(&mut self) {
         self.config.download_dir = Some(self.session.root().to_path_buf());
-        self.config.filename_prefix = self.session.prefix().to_owned();
         self.config.fetch_originals = self.fetch_originals;
         self.config.full_screen_on_shutter = self.full_screen_on_shutter;
 
@@ -1626,19 +1622,6 @@ impl TetherApp {
             self.session.set_root(self.folder_text.trim());
             backend_sdk::remember_download_dir(self.session.root());
             self.settings_dirty = true;
-        }
-
-        ui.label("File name prefix");
-        let prefix_response = ui.text_edit_singleline(&mut self.prefix_text);
-        let prefix_ok = self.session.set_prefix(&self.prefix_text).is_ok();
-        if prefix_response.changed() {
-            self.settings_dirty = true;
-        }
-        if !prefix_ok {
-            ui.colored_label(
-                egui::Color32::YELLOW,
-                "letters, digits, dash and underscore only",
-            );
         }
 
         /*
