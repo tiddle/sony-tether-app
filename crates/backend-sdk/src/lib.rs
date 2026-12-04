@@ -182,6 +182,65 @@ pub fn version() -> &'static str {
     option_env!("TETHER_BUILD_TAG").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
+/// Start a copy of the small version of a photograph, from a thread that is not the app's.
+///
+/// Free functions rather than methods, like [`fetch_post_view`], because starting a transfer
+/// calls into the SDK and can block for up to a second while it retries a busy camera — which
+/// is not something to do on the thread that draws the window.
+pub fn pull_preview(image: &CapturedImage, dest: &std::path::Path) -> Result<()> {
+    let shim = ffi::loaded().ok_or(TetherError::NotConnected)?;
+    if !session_alive() {
+        return Err(TetherError::NotConnected);
+    }
+    let dir = dest
+        .parent()
+        .ok_or_else(|| TetherError::Config(format!("{} has no folder", dest.display())))?;
+    let name = dest
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .ok_or_else(|| TetherError::Config(format!("{} has no file name", dest.display())))?;
+
+    let (slot, content_id, file_id) = ffi::unpack_content(image.handle);
+    let entry = ffi::ContentEntry {
+        captured: image.captured.clone(),
+        slot,
+        content_id,
+        file_id,
+        name: name.clone(),
+        size: image.size_bytes,
+    };
+
+    // 2 is the screennail: screen-sized, not a postage stamp.
+    shim.pull_preview(&entry, 2, dir, &name)
+}
+
+/// Start a copy of the file itself, from a thread that is not the app's.
+pub fn pull_content(image: &CapturedImage, dest: &std::path::Path) -> Result<()> {
+    let shim = ffi::loaded().ok_or(TetherError::NotConnected)?;
+    if !session_alive() {
+        return Err(TetherError::NotConnected);
+    }
+    let dir = dest
+        .parent()
+        .ok_or_else(|| TetherError::Config(format!("{} has no folder", dest.display())))?;
+    let name = dest
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .ok_or_else(|| TetherError::Config(format!("{} has no file name", dest.display())))?;
+
+    let (slot, content_id, file_id) = ffi::unpack_content(image.handle);
+    let entry = ffi::ContentEntry {
+        captured: image.captured.clone(),
+        slot,
+        content_id,
+        file_id,
+        name: name.clone(),
+        size: image.size_bytes,
+    };
+
+    shim.pull_content(&entry, dir, &name)
+}
+
 /// The SDK error code behind the last failure, or 0.
 ///
 /// For the app to act on a specific code without matching on the text of a message, which is
@@ -853,6 +912,26 @@ fn connect_blocking(events: &Sender<BackendEvent>) -> Result<()> {
             }
         },
         None => say("no download folder was set before connecting".to_owned()),
+    }
+
+    /*
+     * Ask for the camera's own preview of each shot.
+     *
+     * This is the one preview route that does not depend on the camera being willing: with
+     * post-view transfer on, the camera calls back with its rendering of the photograph as
+     * soon as the shutter closes. The other route — asking for compressed data — is refused
+     * with `GetContentsDataDisable` every time this body is busy, which is exactly when
+     * somebody is shooting quickly.
+     *
+     * Sony's RemoteTransfer sample sets both of these after connecting, and failure is not
+     * fatal: without it the previews fall back to the route that works less often.
+     */
+    match shim.enable_post_view(true) {
+        Ok(()) => say("the camera will offer its own preview of each shot".to_owned()),
+        Err(err) => say(format!(
+            "could not ask for the camera's own previews: {err}. \\
+             Previews will be asked for the other way, which this body refuses more often."
+        )),
     }
 
     /*

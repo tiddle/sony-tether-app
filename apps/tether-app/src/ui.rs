@@ -95,29 +95,34 @@ fn fetch_decision(newest: &Option<String>, captured: &str, baseline_done: bool) 
     }
 }
 
-/// Something the camera was asked for and did not give, waiting to be asked again.
+/// One transfer waiting to be started.
 ///
-/// The small copy and the file itself are separate entries on purpose. Asking for the file
-/// again after a failed preview would start a second transfer of a file already on its way,
-/// and the folder would fill up with `-1`, `-2` copies of the same photograph.
-struct Pending {
+/// Holds everything a worker needs, because starting a transfer happens on another thread:
+/// what to fetch, where it goes, and whether it is the small copy.
+struct Queued {
     image: CapturedImage,
-    kind: RetryKind,
+    dest: PathBuf,
+    preview: bool,
+    /// Not before this moment. A first attempt has none, so a shot's preview starts at once;
+    /// a retry waits, so a camera that is busy is not hammered.
+    not_before: Option<std::time::Instant>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum RetryKind {
-    /// The screen-sized copy, saved under a name of our choosing.
-    Preview,
-    /// The file itself, under the path already chosen for it.
-    Original(PathBuf),
-}
-
-impl RetryKind {
-    /// Part of the key the attempt count is kept under.
-    fn is_preview(&self) -> bool {
-        matches!(self, Self::Preview)
+impl Queued {
+    fn ready(&self, now: std::time::Instant) -> bool {
+        self.not_before.map(|at| at <= now).unwrap_or(true)
     }
+}
+
+/// What a worker thread did with a transfer it was asked to start.
+enum PullOutcome {
+    Started(Queued),
+    Failed {
+        queued: Queued,
+        message: String,
+        /// The SDK code, read in the worker while it is still the last one.
+        code: i32,
+    },
 }
 
 /// Where the app thinks the connection stands.
@@ -186,9 +191,23 @@ pub struct TetherApp {
     /// as soon as it appears, so a failed fetch used to be the end of it — the photograph
     /// was silently never fetched. This queue gives it another go, a few times, without
     /// holding up the window.
-    retry_queue: std::collections::VecDeque<Pending>,
+    /// Work waiting to be started. Previews in one queue and originals in the other, because
+    /// a preview is the difference between seeing the shot and waiting twenty seconds for it
+    /// — and both used to be started the moment a photograph appeared, so a two-shot burst
+    /// put four transfers on the wire at once and the camera started refusing.
+    pending_previews: std::collections::VecDeque<Queued>,
+    pending_originals: std::collections::VecDeque<Queued>,
     retry_counts: HashMap<(u64, bool), u32>,
-    last_retry: Option<std::time::Instant>,
+
+    /// The one transfer allowed to be running, and when it started.
+    ///
+    /// One at a time: the link is the limit, and the failures in the log cluster exactly
+    /// where several transfers overlap.
+    active_transfer: Option<std::time::Instant>,
+
+    /// What the worker threads report back.
+    pull_tx: std::sync::mpsc::Sender<PullOutcome>,
+    pull_rx: std::sync::mpsc::Receiver<PullOutcome>,
 
     /// The capture time of the newest photograph seen so far.
     ///
@@ -207,6 +226,11 @@ pub struct TetherApp {
     preview_refusals: u32,
     /// Once known, stop asking for small copies at all.
     previews_available: bool,
+    /// Whether the "this camera will not produce a small copy" paragraph has been said.
+    ///
+    /// It was printed once per refusal, so a burst produced it five times — which is how a
+    /// log becomes unreadable.
+    said_previews_are_off: bool,
 
     /// How many setting changes have arrived since the last one was mentioned.
     property_changes: u32,
@@ -256,6 +280,8 @@ pub struct TetherApp {
 
 impl TetherApp {
     pub fn new() -> Self {
+        // The workers that start transfers report back here.
+        let (pull_tx, pull_rx) = std::sync::mpsc::channel();
         let (events_tx, events_rx) = channel();
 
         let capabilities = match CameraCapabilities::embedded() {
@@ -332,12 +358,16 @@ impl TetherApp {
             shot_at: None,
             seen_contents: HashSet::new(),
             last_listing: None,
-            retry_queue: std::collections::VecDeque::new(),
+            pending_previews: std::collections::VecDeque::new(),
+            pending_originals: std::collections::VecDeque::new(),
             retry_counts: HashMap::new(),
-            last_retry: None,
+            active_transfer: None,
+            pull_tx,
+            pull_rx,
             newest_capture: None,
             preview_refusals: 0,
             previews_available: true,
+            said_previews_are_off: false,
             property_changes: 0,
             last_property_note: None,
             transfer_refusals: 0,
@@ -567,73 +597,80 @@ impl TetherApp {
         }
 
         /*
-         * A preview first.
+         * Queue the preview, then the original — and start nothing here.
          *
-         * The original is tens of megabytes and, over Wi-Fi, takes about twenty seconds.
-         * A screennail is screen-sized and arrives in about one, which is the difference
-         * between waiting and working — the shot is on screen while the file is still
-         * crossing the wire.
+         * Both used to be started on the spot, so a two-shot burst put four transfers on the
+         * wire at once, and the camera started refusing them. `pump_transfers` starts one at
+         * a time, previews first.
          */
         let preview_dir = self.session.root().join(".previews");
         if self.previews_available && std::fs::create_dir_all(&preview_dir).is_ok() {
-            let preview = preview_dir.join(format!("{}-preview.jpg", image.filename_hint));
-            self.fetch_preview(&image, preview);
+            self.pending_previews.push_back(Queued {
+                dest: preview_dir.join(format!("{}-preview.jpg", image.filename_hint)),
+                image: image.clone(),
+                preview: true,
+                not_before: None,
+            });
         }
 
-        let path = camera_core::session::unique_path(self.session.root(), &image.filename_hint);
-        self.fetch_original(image, path);
+        let dest = camera_core::session::unique_path(self.session.root(), &image.filename_hint);
+        self.pending_originals.push_back(Queued {
+            image,
+            dest,
+            preview: false,
+            not_before: None,
+        });
+
+        self.pump_transfers();
     }
 
-    /// Ask for the screen-sized copy of one photograph.
-    ///
-    /// Worth its own method because it is worth retrying on its own. The camera refusing
-    /// this one is what leaves somebody looking at the file twenty seconds later and
-    /// wondering why they never saw the preview.
-    fn fetch_preview(&mut self, image: &CapturedImage, dest: PathBuf) {
-        match self.backend.download_preview(image, &dest) {
-            Ok(()) => {
-                self.previews.insert(image.handle, dest);
-            }
-            Err(err) => {
-                self.push_log(format!(
-                    "no preview for {}: {err}; the original is on its way",
-                    image.filename_hint
-                ));
-                self.note_preview_refusal(&err.to_string());
-                self.note_transfer_state();
+    /// Ask for this again later, a few times, then give up out loud.
+    fn requeue(&mut self, mut queued: Queued) {
+        const MAX_ATTEMPTS: u32 = 6;
 
-                // Only if there is still a point: the refusal above may have been the one
-                // that settled it, and a queue entry for a small copy this camera will never
-                // make is pure delay.
-                if self.previews_available {
-                    self.queue_retry(image.clone(), RetryKind::Preview);
-                }
-            }
+        let preview = queued.preview;
+        let what = if preview { "preview" } else { "file" };
+        let attempts = {
+            let counter = self
+                .retry_counts
+                .entry((queued.image.handle, preview))
+                .or_insert(0);
+            *counter += 1;
+            *counter
+        };
+
+        if attempts > MAX_ATTEMPTS {
+            self.push_log(format!(
+                "giving up on the {what} of {} after {MAX_ATTEMPTS} attempts; the photograph \
+                 is on the card and can be copied by hand",
+                queued.image.filename_hint
+            ));
+            return;
         }
-    }
 
-    /// Ask for the file itself, at the path already chosen for it.
-    fn fetch_original(&mut self, image: CapturedImage, path: PathBuf) {
-        match self.backend.download(&image, &path) {
-            Ok(()) => {
-                self.in_flight.insert(image.handle, path);
-                self.captures.push(CaptureRow { image, saved: None });
-            }
-            Err(err) => {
-                self.push_log(format!("cannot fetch {}: {err}", image.filename_hint));
-                self.note_transfer_state();
-                self.queue_retry(image, RetryKind::Original(path));
-            }
+        self.push_log(format!(
+            "will ask for the {what} of {} again (attempt {} of {MAX_ATTEMPTS})",
+            queued.image.filename_hint, attempts
+        ));
+
+        // Spaced out, unlike a first attempt: a camera saying "not now" is not helped by
+        // being asked again immediately.
+        queued.not_before = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+
+        if preview {
+            self.pending_previews.push_back(queued);
+        } else {
+            self.pending_originals.push_back(queued);
         }
     }
 
     /// Notice whether the camera is refusing transfers, and wait if it is.
-    fn note_transfer_state(&mut self) {
+    fn note_transfer_state(&mut self, code: i32) {
         /// `CrError_RemoteTransfer_GetContentsDataDisable`: "not now".
         const TRANSFER_DISABLED: i32 = 0x0000_8D03;
         const REFUSALS_BEFORE_PAUSING: u32 = 3;
 
-        if backend_sdk::last_sdk_error() != TRANSFER_DISABLED {
+        if code != TRANSFER_DISABLED {
             self.transfer_refusals = 0;
             return;
         }
@@ -670,54 +707,83 @@ impl TetherApp {
         }
 
         self.previews_available = false;
-        self.retry_queue
-            .retain(|pending| !pending.kind.is_preview());
-        self.push_log(format!(
-            "this camera will not produce a small copy of a photograph ({reason})"
-        ));
-        self.push_log(
-            "  it has refused several now, so the app will stop asking and show the file \
-             itself. The camera's own preview still arrives when it offers one. Asking \
-             again next time the app connects."
-                .to_owned(),
-        );
+        self.pending_previews.clear();
+
+        // Deliberately said once. It used to be printed on every later refusal, so a burst
+        // produced the same paragraph five times and buried everything around it.
+        if !self.said_previews_are_off {
+            self.said_previews_are_off = true;
+            self.push_log(format!(
+                "this camera will not produce a small copy of a photograph ({reason})"
+            ));
+            self.push_log(
+                "  it has refused several now, so the app will stop asking and show the file \
+                 itself. The camera's own preview still arrives when it offers one. Asking \
+                 again next time the app connects."
+                    .to_owned(),
+            );
+        }
     }
 
-    /// Ask for this again later, a few times, then give up out loud.
-    fn queue_retry(&mut self, image: CapturedImage, kind: RetryKind) {
-        const MAX_ATTEMPTS: u32 = 6;
+    /// Start the next transfer, if nothing is running.
+    ///
+    /// Called every frame. **One transfer at a time, previews before originals**: the link is
+    /// the limit, and the failures in the log cluster exactly where several transfers overlap.
+    /// The call itself goes to a worker thread, because starting a transfer can block for up
+    /// to a second while it retries a camera that is busy — which is not something to do on
+    /// the thread that draws the window.
+    fn pump_transfers(&mut self) {
+        // Whatever the workers have said since the last frame.
+        while let Ok(outcome) = self.pull_rx.try_recv() {
+            match outcome {
+                PullOutcome::Started(queued) => {
+                    if queued.preview {
+                        self.previews.insert(queued.image.handle, queued.dest);
+                    } else {
+                        self.in_flight
+                            .insert(queued.image.handle, queued.dest.clone());
+                        self.captures.push(CaptureRow {
+                            image: queued.image,
+                            saved: None,
+                        });
+                    }
+                }
+                PullOutcome::Failed {
+                    queued,
+                    message,
+                    code,
+                } => {
+                    self.active_transfer = None;
+                    self.push_log(message);
 
-        let what = if kind.is_preview() { "preview" } else { "file" };
-        let attempts = {
-            let counter = self
-                .retry_counts
-                .entry((image.handle, kind.is_preview()))
-                .or_insert(0);
-            *counter += 1;
-            *counter
-        };
+                    let preview = queued.preview;
+                    if preview {
+                        self.note_preview_refusal("the camera refused the small copy");
+                    }
+                    self.note_transfer_state(code);
 
-        if attempts > MAX_ATTEMPTS {
-            self.push_log(format!(
-                "giving up on the {what} of {} after {MAX_ATTEMPTS} attempts; the photograph \
-                 is on the card and can be copied by hand",
-                image.filename_hint
-            ));
-            return;
+                    // Only if there is still a point: a camera that has refused small copies
+                    // three times is not going to make one, and a queue entry for it is pure
+                    // delay.
+                    if !(preview && !self.previews_available) {
+                        self.requeue(queued);
+                    }
+                }
+            }
         }
 
-        self.push_log(format!(
-            "will ask for the {what} of {} again (attempt {} of {MAX_ATTEMPTS})",
-            image.filename_hint, attempts
-        ));
-        self.retry_queue.push_back(Pending { image, kind });
-    }
+        // A transfer that never reports finishing must not stop the queue for ever. The
+        // camera is not obliged to say, and a stale slot would stall everything behind it.
+        if let Some(started) = self.active_transfer {
+            if started.elapsed() < std::time::Duration::from_secs(30) {
+                return;
+            }
+            self.push_log(
+                "a transfer has not reported finishing after 30 seconds; carrying on".to_owned(),
+            );
+            self.active_transfer = None;
+        }
 
-    /// One queued photograph per tick, a couple of seconds apart.
-    ///
-    /// One at a time on purpose: each attempt calls into the SDK, and a camera that is busy
-    /// writing a file is not helped by several requests at once.
-    fn pump_retries(&mut self) {
         if let Some(until) = self.transfers_paused_until {
             if std::time::Instant::now() < until {
                 return;
@@ -727,39 +793,71 @@ impl TetherApp {
             self.push_log("asking the camera for transfers again".to_owned());
         }
 
-        if self.retry_queue.is_empty() {
-            return;
-        }
-        if let Some(at) = self.last_retry {
-            if at.elapsed().as_secs_f32() < 2.0 {
-                return;
-            }
-        }
         if !self.is_connected() {
-            self.retry_queue.clear();
+            self.pending_previews.clear();
+            self.pending_originals.clear();
             return;
         }
 
-        let Some(pending) = self.retry_queue.pop_front() else {
+        let now = std::time::Instant::now();
+
+        /*
+         * Previews first, and an original may not jump ahead of a preview that is waiting.
+         *
+         * That is the whole of "previews have priority": not a thread priority, which would
+         * do nothing on a link that is already saturated, but an order.
+         */
+        let next = match self.pending_previews.front() {
+            Some(front) if front.ready(now) => self.pending_previews.pop_front(),
+            Some(_) => None,
+            None => match self.pending_originals.front() {
+                Some(front) if front.ready(now) => self.pending_originals.pop_front(),
+                _ => None,
+            },
+        };
+
+        let Some(queued) = next else {
             return;
         };
-        self.last_retry = Some(std::time::Instant::now());
 
-        match pending.kind {
-            // Asked for, refused, and given up on: queued before the decision was made.
-            RetryKind::Preview if !self.previews_available => {}
-            RetryKind::Preview => {
-                let dest = self
-                    .session
-                    .root()
-                    .join(".previews")
-                    .join(format!("{}-preview.jpg", pending.image.filename_hint));
-                self.fetch_preview(&pending.image, dest);
-            }
-            // Reusing the path already chosen, rather than asking for a new one: a second
-            // `unique_path` would leave `DSC07426-1.ARW` beside the half-written original.
-            RetryKind::Original(path) => self.fetch_original(pending.image, path),
-        }
+        let sender = self.pull_tx.clone();
+        let for_worker = Queued {
+            image: queued.image.clone(),
+            dest: queued.dest.clone(),
+            preview: queued.preview,
+            not_before: None,
+        };
+
+        std::thread::spawn(move || {
+            let result = if for_worker.preview {
+                backend_sdk::pull_preview(&for_worker.image, &for_worker.dest)
+            } else {
+                backend_sdk::pull_content(&for_worker.image, &for_worker.dest)
+            };
+
+            let outcome = match result {
+                Ok(()) => PullOutcome::Started(for_worker),
+                Err(err) => PullOutcome::Failed {
+                    message: format!(
+                        "cannot fetch {}{}: {err}",
+                        for_worker.image.filename_hint,
+                        if for_worker.preview {
+                            " (small copy)"
+                        } else {
+                            ""
+                        }
+                    ),
+                    // Read here, while it is still the last one, rather than from the app's
+                    // thread after something else may have failed.
+                    code: backend_sdk::last_sdk_error(),
+                    queued: for_worker,
+                },
+            };
+
+            let _ = sender.send(outcome);
+        });
+
+        self.active_transfer = Some(std::time::Instant::now());
     }
 
     /// A copy the camera says is finished. Believe it, but check.
@@ -811,6 +909,11 @@ impl TetherApp {
                 Some(path),
                 "the camera's preview — a small copy; the file itself is still coming",
             );
+
+            // The transfer is over, so the next one may start. Without this the queue waits
+            // out the watchdog and every transfer behind it is thirty seconds late.
+            self.active_transfer = None;
+            self.pump_transfers();
             return;
         }
 
@@ -900,6 +1003,10 @@ impl TetherApp {
 
         // Nothing left to measure against, so the next photograph starts its own clock.
         self.shot_clock = None;
+
+        // As above: the slot is free again, and the next queued transfer can go.
+        self.active_transfer = None;
+        self.pump_transfers();
     }
 
     /// Catalogue the card shortly after connecting, without fetching any of it.
@@ -1153,8 +1260,11 @@ impl TetherApp {
                     self.preview_refusals = 0;
                     self.transfer_refusals = 0;
                     self.transfers_paused_until = None;
-                    self.retry_queue.clear();
+                    self.pending_previews.clear();
+                    self.pending_originals.clear();
                     self.retry_counts.clear();
+                    self.active_transfer = None;
+                    self.said_previews_are_off = false;
                 }
                 BackendEvent::Disconnected => {
                     self.push_log(
@@ -1852,7 +1962,7 @@ impl eframe::App for TetherApp {
 
         self.pump_card_listing();
         self.pump_after_shutter();
-        self.pump_retries();
+        self.pump_transfers();
 
         if self.is_connected() {
             // Live view arrives on a backend thread; keep the UI polling.

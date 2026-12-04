@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* Bump when the functions below change shape. */
-#define TETHER_SHIM_ABI_VERSION 11
+#define TETHER_SHIM_ABI_VERSION 12
 
 /* Error codes returned by the functions below. */
 #define TETHER_OK 0
@@ -137,6 +137,19 @@ TETHER_EXPORT int32_t tether_contents_json(char* buf, int32_t len);
  */
 TETHER_EXPORT int32_t tether_post_view(uint8_t* buf, int32_t len,
                                        int32_t* out_size);
+
+/*
+ * Ask the camera to hand over its own rendering of each photograph as it is taken.
+ *
+ * This is the preview that does not depend on anything being listed or requested: with the
+ * transfer type set to RAM, the camera calls `OnNotifyPostViewImage` as soon as the shutter
+ * closes and the image is collected with `PullPostViewImage` — no card listing, no
+ * compressed-data call, and none of the `GetContentsDataDisable` refusals that the
+ * compressed-data route produces on this body whenever it is busy.
+ *
+ * Pass 0 to turn it off again.
+ */
+TETHER_EXPORT int32_t tether_enable_post_view(int32_t enable);
 
 /*
  * The SDK error code behind the last failure, or 0 if the last failure was not the SDK's.

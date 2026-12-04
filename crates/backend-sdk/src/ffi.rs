@@ -20,7 +20,7 @@ use libloading::Library;
 use serde::Deserialize;
 
 /// Must match `TETHER_SHIM_ABI_VERSION` in `native/tether_shim.h`.
-pub const ABI_VERSION: i32 = 11;
+pub const ABI_VERSION: i32 = 12;
 
 /// The shim's `TETHER_ERR_CAMERA_REFUSED`: the camera refused the connection itself.
 const CAMERA_REFUSED: i32 = -7;
@@ -56,6 +56,7 @@ type PostViewFn = unsafe extern "C" fn(*mut u8, c_int, *mut c_int) -> c_int;
 type LiveViewStatusFn = unsafe extern "C" fn() -> c_int;
 type SetSaveInfoFn = unsafe extern "C" fn(*const c_char) -> c_int;
 type LastSdkErrorFn = unsafe extern "C" fn() -> c_int;
+type EnablePostViewFn = unsafe extern "C" fn(c_int) -> c_int;
 type PullPreviewFn =
     unsafe extern "C" fn(u32, u32, u32, c_int, *const c_char, *const c_char) -> c_int;
 type SetCredentialsFn = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
@@ -287,6 +288,7 @@ pub struct Shim {
     set_credentials: SetCredentialsFn,
     pull_preview: PullPreviewFn,
     last_sdk_error: LastSdkErrorFn,
+    enable_post_view: EnablePostViewFn,
     live_view_info: LiveViewInfoFn,
     live_view: LiveViewFn,
     focus_lock: FocusLockFn,
@@ -374,6 +376,7 @@ pub fn load(dir: &Path) -> Result<&'static Shim> {
         set_credentials: fetch(&library, b"tether_set_credentials\0")?,
         pull_preview: fetch(&library, b"tether_pull_preview\0")?,
         last_sdk_error: fetch(&library, b"tether_last_sdk_error\0")?,
+        enable_post_view: fetch(&library, b"tether_enable_post_view\0")?,
         live_view_info: fetch(&library, b"tether_live_view_info\0")?,
         live_view: fetch(&library, b"tether_live_view\0")?,
         focus_lock: fetch(&library, b"tether_focus_lock\0")?,
@@ -654,6 +657,15 @@ impl Shim {
             )
         };
         self.check(code, "tether_pull_content")
+    }
+
+    /// Ask the camera to push its own rendering of each photograph as it is taken.
+    ///
+    /// See the note on `tether_enable_post_view`: with this on, the preview arrives because
+    /// the camera offers it, not because we asked for something it may refuse.
+    pub fn enable_post_view(&self, enable: bool) -> Result<()> {
+        let code = unsafe { (self.enable_post_view)(if enable { 1 } else { 0 }) };
+        self.check(code, "tether_enable_post_view")
     }
 
     /// The SDK error code behind the last failure, or 0 if there was not one.

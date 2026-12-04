@@ -1745,6 +1745,41 @@ int32_t tether_contents_json(char* buf, int32_t len) {
     return write_out(buf, len, json);
 }
 
+int32_t tether_enable_post_view(int32_t enable) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+
+    if (!g_state.connected) {
+        return fail(TETHER_ERR_NOT_CONNECTED, "no camera is connected");
+    }
+
+    /*
+     * Two calls, in this order, exactly as Sony's own RemoteTransfer sample makes them:
+     * enable the post-view image, then say how it should be transferred.
+     *
+     * `UserSelect_RAM` transfers it through memory rather than writing a file, which is what
+     * makes it a preview rather than another download. `Legacy` is the file-based default,
+     * and is what turning this off restores.
+     */
+    const CrInt32u on = enable != 0 ? 1 : 0;
+    SCRSDK::CrError error =
+        SCRSDK::SetDeviceSetting(g_state.handle, SCRSDK::Setting_Key_EnablePostView, on);
+    if (error != 0) {
+        return fail_sdk("SetDeviceSetting(EnablePostView)", error);
+    }
+
+    const CrInt32u how = enable != 0
+                             ? static_cast<CrInt32u>(
+                                   SCRSDK::CrPostViewTransferring_UserSelect_RAM)
+                             : static_cast<CrInt32u>(SCRSDK::CrPostViewTransferring_Legacy);
+    error = SCRSDK::SetDeviceSetting(g_state.handle,
+                                     SCRSDK::Setting_Key_PostViewTransferringType, how);
+    if (error != 0) {
+        return fail_sdk("SetDeviceSetting(PostViewTransferringType)", error);
+    }
+
+    return TETHER_OK;
+}
+
 int32_t tether_last_sdk_error(void) { return g_last_sdk_error.load(std::memory_order_acquire); }
 
 int32_t tether_pull_preview(uint32_t slot, uint32_t content_id, uint32_t file_id,

@@ -4,20 +4,47 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
-## Unreleased — for the next build
+## 0.2.0-beta.8 — the camera's own preview, and one transfer at a time
 
-Not yet released. Waiting with everything else until one is asked for.
+Reported as previews not keeping up with rapid shutter presses. Two answers: ask the camera to
+send its own preview instead of asking for one it refuses, and stop putting several transfers
+on the wire at once.
+
+### Added
+
+- **The camera now offers its own preview of every shot.** Two `SetDeviceSetting` calls after
+  connecting — `EnablePostView` and `PostViewTransferringType` set to the RAM transfer — which
+  is exactly what Sony's own RemoteTransfer sample does. The camera then calls
+  `OnNotifyPostViewImage` as soon as the shutter closes, and the app collects it with
+  `PullPostViewImage`. The receiving half of this has been written and unused since the
+  beginning; only the switch was missing. It matters because the other preview route,
+  `GetRemoteTransferContentsCompressedDataFile`, is refused with `GetContentsDataDisable`
+  every time this body is busy — which is precisely when somebody is shooting quickly.
 
 ### Changed
 
+- **One transfer at a time, previews before originals.** Previews and originals have separate
+  queues, and an original may not jump ahead of a preview that is waiting. Until now a two-shot
+  burst started four transfers at once, and the refusals in the log cluster exactly where
+  transfers overlap. **The priority is an order, not a thread priority**: the link is the
+  limit, and moving work between threads changes nothing about bandwidth.
+- **Starting a transfer no longer happens on the thread that draws the window.** Each call
+  into the SDK can block for up to a second while it retries a busy camera, so it runs on a
+  worker and reports back. The SDK error code is read in the worker, while it is still the
+  last one.
 - **Long paths in the side panel are shortened in the middle, and never wrap.** The capture
   folder and the settings file were printed in full, which pushed the `Open folder` button off
-  the edge of a narrow panel and wrapped the path onto a second line, shifting everything
-  below it. Both keep the drive at one end and the folder at the other — the middle is what
-  goes, because the folder name is the part that tells two paths apart — and the full path is
-  in the tooltip.
-- **`Open folder` sits on its own line**, below the folder it opens, rather than beside a path
-  of unpredictable length.
+  the edge of a narrow panel and wrapped the path onto a second line. Both keep the drive at
+  one end and the folder at the other, and the full path is in the tooltip.
+- **`Open folder` sits on its own line**, below the folder it opens.
+
+### Fixed
+
+- **"This camera will not produce a small copy" is said once, not once per refusal.** A burst
+  produced the same paragraph five times and buried everything around it.
+- **A completed transfer releases the next one.** Found while checking this release: nothing
+  released the single-transfer slot when a transfer finished, so every completed transfer would
+  have waited out the thirty-second watchdog before the next could start.
 
 ## 0.2.0-beta.7 — wait when the camera says not now
 
