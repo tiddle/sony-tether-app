@@ -1,15 +1,17 @@
 # Plan: Sony A7 tether app
 
-**Status:** skeleton, tests and CI in place. Sony Camera Remote SDK v2.02.00 obtained.
-Next is M0.5: prove Sony's own sample drives the camera on the Windows PC.
+**Status:** beta. M0–M2 and M5 are done on real hardware; M3 and M4 are next. Live view
+is shelved. See [docs/beta.md](docs/beta.md) for what beta means here and
+[docs/verification.md](docs/verification.md) for what has actually been run against a
+camera.
 **Target body:** A7 IV (`ILCE-7M4`), firmware 6.02.
 **First platform:** Windows 10/11 x64, which is where the camera is plugged in.
 
 ## 1. What we are building
 
-A desktop app that tethers to a Sony A7 IV over USB. It shows live view, fires the shutter, and saves every capture into a folder on the computer. A photographer uses it to shoot with the camera on a stand and see the framing on a large screen.
+A desktop app that tethers to a Sony A7 IV over a cable or over Wi-Fi. It fires the shutter and saves every capture into a folder on the computer. A photographer uses it to shoot with the camera on a stand and see each shot on a large screen.
 
-The first version is deliberately small. Exposure control, focus point, hot folders and wireless come later.
+The first version is deliberately small. Exposure control, focus point and hot folders come later. Live view was in scope and is now shelved; see [docs/live-view.md](docs/live-view.md).
 
 ## 2. Decisions made
 
@@ -30,9 +32,9 @@ The first version is deliberately small. Exposure control, focus point, hot fold
 
 ## 3. Scope of the first usable version
 
-**In:** USB connection to the A7 IV; live view; half-press and full release; automatic download of each capture into a chosen folder with a numbered filename; a **Last capture** tab that shows the newest file in the folder and opens by default when one exists; thumbnail strip of recent shots; connection status; plain-text log recording body model, firmware and SDK version.
+**In:** USB and Wi-Fi connection to the A7 IV; half-press and full release; automatic download of each capture into a chosen folder, as the camera's small copy by default and the full-size file on request; a **Latest shot** view that shows the newest picture and can fill the screen as each shot arrives; the list of captures; connection status; plain-text log recording body model, firmware and SDK version.
 
-**Out for now:** exposure control, autofocus point, hot folder into Lightroom or Capture One, rating and flagging, video, wireless, every body except the A7 IV.
+**Out for now:** live view (shelved — [docs/live-view.md](docs/live-view.md)); exposure control; autofocus point; hot folder into Lightroom or Capture One; rating and flagging; video; every body except the A7 IV.
 
 Exposure control is deferred on purpose. It is the feature that multiplies per-body testing more than any other, and it is the easiest to add once the transport path is proven.
 
@@ -124,7 +126,7 @@ Rules:
 
 **Runtime**
 
-4. The app loads the shim and Sony's libraries from a directory described in `docs/sdk-layout.md`. Search order: `TETHER_SDK_DIR`, then `sdk_dir` from the settings file, then `sdk/` beside the exe, then `sdk/` in the working directory. Nothing from the vendor is statically linked into the exe.
+4. The app loads the shim and Sony's libraries from a directory described in `docs/sdk-layout.md`. Search order: `TETHER_SDK_DIR`, then `sdk_dir` from the settings file, then the executable's own folder, then `sdk/` beside the exe, then `sdk/` in the working directory. Nothing from the vendor is statically linked into the exe.
 5. A `manifest.json` in that directory lists the files that must be present. Sony's filenames are recorded there in M1, never hard-coded in the source.
 6. Settings live in `tether.toml` (`camera_core::config`). `sdk_dir` in that file is how a build which ships *without* Sony's libraries finds them, and it is what makes bundling optional rather than forced. A missing file means defaults; a malformed one is reported rather than ignored.
 
@@ -152,21 +154,24 @@ Because the MIT licence cannot cover Sony's SDK, the combination is not free sof
 
 That last detail is the point: until now the Windows/MSVC build path had never been exercised. CI closes that gap for free.
 
-CI **cannot** build or test the SDK path. Sony's licence keeps the SDK out of a public repository, a hosted runner cannot download it, and smuggling it through secrets would be redistribution. So:
+CI **cannot** test the camera path. No hosted runner has a camera attached, and Sony's
+licence keeps their SDK out of the repository, so a tethering test would need hardware a
+pipeline does not have. What CI *can* do is fetch Sony's SDK at release time, build the
+shim against it and smoke-test the package, which it does. So:
 
-- Release builds come from a self-hosted runner on the developer's Windows PC, or from that PC by hand.
-- `.github/workflows/release.yml` encodes both kinds: a hosted stub build for packaging tests, and an SDK build that runs only on a self-hosted runner labelled `sony-sdk`.
+- `.github/workflows/release.yml` encodes both kinds: a hosted stub build for packaging tests, and an SDK build on a hosted Windows runner that downloads Sony's SDK from Sony and bundles the runtime files. It never stores the SDK in the repository or in a cache.
+- A release can equally be built by hand on a machine with the SDK. The packaged artifact does not differ.
 - Publishing is opt-in per run: `-f tag=v0.2.0 -f publish=true`. A stub build can only appear as a GitHub pre-release whose title says it cannot tether. A normal release comes only from the SDK build, and both paths run the tests before packaging.
 - Bundling is allowed, and the release job passes `--bundle-sdk` unconditionally. The old refusal existed only because the licence was unread; [docs/licence.md](docs/licence.md) settles it. What CI cannot check is that the first-run notices ship with the package, which is why they live in the app rather than in a document.
 - Publishing needs `contents: write` in the workflow. Without it the artifact uploads and the release step fails on permissions.
 - A green run proves compilation and unit tests, not tethering. Tethering is proved on a desk, with the camera plugged in.
-- Automated tethering tests need a self-hosted runner with the body attached. Worth adding from M2 onward; not worth it before M1 works.
+- Automated tethering tests would need a self-hosted runner with the body attached. That was considered and ruled out deliberately; [docs/verification.md](docs/verification.md) records why.
 
 **Runs** (`cargo xtask release`)
 
 - Without `SONY_SDK_ROOT` the tool refuses, so a stub cannot be published by accident.
 - `--allow-stub` packages anyway, into an artifact whose name ends in `-stub`.
-- `--bundle-sdk <dir>` copies Sony's runtime directory into the package as `sdk/`. Only use it if the agreement allows redistribution.
+- `--bundle-sdk <dir>` copies Sony's runtime directory into the package beside the executable. Sony's agreement permits this; see [docs/licence.md](docs/licence.md).
 - Every package carries `BUILD-INFO.txt` stating the version, commit, build time, and whether the build can tether.
 
 ## 8.5 When a release happens
@@ -290,9 +295,9 @@ The rules that came out of it, and the reasoning, are in
 5. Anything no machine has run is unverified, and is written down as such.
 6. Changes that must land together are one commit.
 
-The remaining gap is the camera. Closing it needs a self-hosted runner on the machine
-with the camera, labelled `sony-sdk`; until then camera paths are proven by hand and
-labelled unproven.
+The remaining gap is the camera. Closing it automatically would need a self-hosted runner
+with the camera attached; that was considered and ruled out deliberately, so camera paths
+are proven by hand and labelled unproven.
 
 ## 13. Two audiences, two kinds of documentation
 
@@ -319,9 +324,8 @@ What a release needs, in order. Items marked **blocked** cannot be done yet.
 | 5 | Code signing certificate | Not started. Without it Windows shows a SmartScreen warning on first run, which for a photographer-facing tool is close to a failure |
 | 6 | First-run notices | **Done.** A modal shows the three notices and blocks use until accepted |
 | 7 | Tag and publish as a GitHub Release | Works. `gh workflow run release.yml -f build=sdk -f tag=vX.Y.Z -f publish=true` builds on a hosted runner and publishes the zip with checksums |
-| 8 | Download works, so the release is worth making | **Blocked** on M2. Today the app can connect, show live view and fire the shutter, but not fetch the file |
+| 8 | Download works, so the release is worth making | **Done.** The app connects, shoots, fetches the small copy automatically and the full-size file on request |
 
-Honest summary: the *mechanics* of publishing are done and tested. What is missing
-is the thing that makes a release worth publishing — a photographer cannot yet get
-their photographs out of the camera — plus two decisions (licence, signing) and one
-piece of Windows testing (the shim build).
+Honest summary: the *mechanics* of publishing are done and tested, and a photographer
+can get their photographs out of the camera. What remains is code signing, so Windows
+stops warning on first run, and the M3/M4 work above.

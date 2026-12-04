@@ -1,6 +1,6 @@
 [package]
 name = "tether-app"
-description = "Tether a Sony A7 camera over USB: live view, shutter, download"
+description = "Tether a Sony A7 camera over USB or Wi-Fi: shutter, automatic download"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

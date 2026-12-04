@@ -1,7 +1,7 @@
 # What proves what
 
 This project has spent more time on failures that compiled cleanly than on anything
-else. Three so far:
+else. Four so far:
 
 | Failure | What it looked like | What would have caught it |
 |---|---|---|

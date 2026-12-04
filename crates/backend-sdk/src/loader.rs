@@ -85,15 +85,17 @@ pub enum SdkLoadError {
 impl SdkLocation {
     /// Look for a usable SDK directory.
     ///
-    /// Order:
+    /// Order, as built by [`search_paths`]:
     /// 1. `TETHER_SDK_DIR`, if set.
-    /// 2. `sdk/` beside the executable, which is what an installer creates.
-    /// 3. `sdk/` in the current working directory, for development.
+    /// 2. `sdk_dir` from `tether.toml`, if set.
+    /// 3. The executable's own folder, which is how a package ships.
+    /// 4. `sdk/` beside the executable.
+    /// 5. `sdk/` in the current working directory, for development.
     ///
-    /// The first path that exists wins. If it is present but wrong, its error is
-    /// returned rather than hidden behind a later candidate: a bad directory
-    /// near the executable is the common real failure, and silence makes it hard
-    /// to diagnose.
+    /// The first candidate that holds a `manifest.json` wins. If it is present but
+    /// wrong, its error is returned rather than hidden behind a later candidate: a bad
+    /// directory near the executable is the common real failure, and silence makes it
+    /// hard to diagnose.
     pub fn discover() -> Result<Self, SdkLoadError> {
         let env_dir = std::env::var_os(SDK_DIR_ENV)
             .filter(|value| !value.is_empty())

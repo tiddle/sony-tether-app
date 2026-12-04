@@ -110,11 +110,11 @@ Things no amount of reading would have produced:
    `libxml2.so.16`, so the Linux SDK does not load there without help. Another
    reason Windows, where the camera actually is, stays primary.
 5. **Windows does not search the directory of a DLL it is loading.** Our shim
-   imports `Cr_Core.dll` from the same `sdk` folder, `LoadLibraryEx` was called
+   imports `Cr_Core.dll` from the same folder, `LoadLibraryEx` was called
    with no flags, and the result was `LoadLibraryExW failed` with no explanation.
    Sony's samples never hit it because their CMake copies the libraries next to the
    executable — which is also why their sample working told us nothing about our
-   layout. The loader now registers `sdk/` and `sdk/CrAdapter/` and passes
+   layout. The loader now registers the SDK folder and its `CrAdapter/`, passes
    `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`, and probes the load first so a failure names
    the Windows error code. Full detail in [docs/sdk-layout.md](sdk-layout.md).
 
@@ -165,7 +165,8 @@ the photographs".
    `sdk-root\include\CRSDK` from Sony's `SimpleCli\app\CRSDK`, and `sdk-root\lib`
    from `SimpleCli\external\crsdk`.
 3. Sets `SONY_SDK_ROOT` and runs `cargo xtask release --bundle-sdk`, which builds the
-   shim with MSVC, builds the app, assembles `sdk/`, and writes the zip.
+   shim with MSVC, builds the app, assembles the package — shim, Sony's runtime files
+   and `manifest.json` beside the executable — and writes the zip.
 4. Uploads the zip, and publishes it as a GitHub Release when asked.
 
 Two things keep this within Sony's licence: the packager copies only the runtime
@@ -181,8 +182,8 @@ $env:SONY_SDK_ROOT = "C:\sdk"    # include\CRSDK and lib
 cargo xtask release --bundle-sdk "C:\sdk\lib"
 ```
 
-`cargo run -p tether-app` skips packaging altogether, but then the app looks for
-`sdk/` beside the debug binary rather than in the package.
+`cargo run -p tether-app` skips packaging altogether, but then the app looks for the
+SDK files beside the debug binary rather than in the package.
 
 ### What M1 passes look like
 

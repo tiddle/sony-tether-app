@@ -6,8 +6,8 @@ linking it at build time. One binary then covers every answer.
 
 | If Sony's agreement says | Deployment | Same binary? |
 |---|---|---|
-| You may distribute the runtime libraries | Installer places them in `sdk/` beside the exe | Yes |
-| You may not redistribute | Installer asks the user to point at their own SDK copy | Yes |
+| You may distribute the runtime libraries | The package places them beside the exe | Yes |
+| You may not redistribute | The user points at their own SDK copy | Yes |
 | No answer yet | Development uses `TETHER_SDK_DIR`; ship when the clause is read | Yes |
 
 A second benefit: a user whose camera firmware is newer than our build can drop in
@@ -131,7 +131,7 @@ failure and a silent fallback would hide it.
 2. **DLL search path** — handled in `crates/backend-sdk/src/ffi.rs`, and worth
    understanding because it cost a release to learn.
 
-   Our shim imports `Cr_Core.dll`, and the two sit together in `sdk/`. Windows does
+   Our shim imports `Cr_Core.dll`, and the two sit together. Windows does
    **not** search the directory of a DLL being loaded: `LoadLibraryEx` with no flags
    looks in the application's directory, System32, the working directory and PATH.
    So the shim loaded and its dependency did not, and the failure read
@@ -142,8 +142,8 @@ failure and a silent fallback would hide it.
    layout.
 
    The fix: `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)` to drop the
-   working directory and PATH from the search, `AddDllDirectory` for `sdk/` and
-   `sdk/CrAdapter/`, and `LoadLibraryEx` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+   working directory and PATH from the search, `AddDllDirectory` for the SDK folder and
+   its `CrAdapter/`, and `LoadLibraryEx` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
    LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`. libloading passes no flags of its own, so the
    load goes through `libloading::os::windows::Library::load_with_flags`.
 
@@ -166,11 +166,12 @@ requires the Visual C++ 2015-2022 redistributable. Rust's default
 
 ## Checking a package without running it
 
-`cargo xtask release` writes `BUILD-INFO.txt` and `checksums.txt`, and the workflow
-prints the zip's contents, but the quickest check is to open the zip: the app is
-`tether-app.exe`, and everything it needs is in the `sdk` folder beside it. The
-release page also offers GitHub's auto-generated `Source code` archives, which
-contain no binaries at all and are a frequent source of "the shim is missing".
+`cargo xtask release` writes `BUILD-INFO.txt` and `SHA256SUMS.txt` inside the zip, and
+the workflow prints the zip's contents, but the quickest check is to open the zip: the
+app is `tether-app.exe`, and everything it needs sits beside it — the shim, Sony's
+runtime files and `manifest.json` in the same folder. The release page also offers
+GitHub's auto-generated `Source code` archives, which contain no binaries at all and
+are a frequent source of "the shim is missing".
 
 ## When nothing is found
 
@@ -188,16 +189,16 @@ touching the environment or the user's real settings file.
 | Mode | Command | What ships | Can tether |
 |---|---|---|---|
 | Stub | `cargo xtask release --allow-stub` | exe, docs | No. The tool refuses without the flag, and names the artifact `...-stub` |
-| SDK, user installs | `cargo xtask release` | exe, docs, `sdk/` holding only the shim | Yes, once the user supplies Sony's libraries |
-| SDK, bundled | `cargo xtask release --bundle-sdk <dir>` | exe, docs, `sdk/` holding the shim and Sony's libraries | Yes, out of the box. Only if the licence allows redistribution |
+| SDK, user installs | `cargo xtask release` | exe, docs, the shim and its `manifest.json` beside it | Yes, once the user supplies Sony's libraries |
+| SDK, bundled | `cargo xtask release --bundle-sdk <dir>` | exe, docs, the shim, Sony's runtime files and a `manifest.json` beside it | Yes, out of the box. Sony's agreement permits this; see [licence.md](licence.md) |
 
 What decides the mode is **the shim**, not `SONY_SDK_ROOT`. The app itself builds
 without the SDK, because the shim is loaded at runtime, so `release` looks for
 `target/shim/...`, which `cargo xtask shim` writes.
 
-The packager writes `sdk/manifest.json` listing the shim and Sony's runtime files,
-so a missing library is named when the app starts instead of surfacing as a
-dynamic-loader error.
+The packager writes a `manifest.json` beside the executable, listing the shim and
+Sony's runtime files, so a missing library is named when the app starts instead of
+surfacing as a dynamic-loader error.
 
 Every package contains `BUILD-INFO.txt` stating the version, the commit, whether the
 shim is in it, and how many of Sony's files are bundled. Read it before publishing

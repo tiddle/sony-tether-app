@@ -121,11 +121,10 @@ and never bundling their headers, samples or documentation.
 A package built without `--bundle-sdk` works too, and asks the user for `sdk_dir` in
 `tether.toml` instead. See [docs/sdk-layout.md](docs/sdk-layout.md).
 
-For that reason the CI release job **refuses to bundle on a public repository**: an
-artifact there is downloadable by anyone, which is redistribution. It checks
-`github.event.repository.private` before it will pass `--bundle-sdk`. On your own
-machine, bundling for yourself is a different thing, and `--bundle-sdk` is there for
-it.
+The CI release job therefore passes `--bundle-sdk` unconditionally, on a public
+repository as much as a private one: the grant covers an artifact anyone may
+download. Only the runtime files go in. The headers, samples and documentation that
+Sony's agreement forbids redistributing are never copied.
 
 ## Publishing a release
 
@@ -135,7 +134,8 @@ Releases are cut by hand:
 gh workflow run release.yml -f build=sdk -f tag=v0.2.0 -f publish=true
 ```
 
-- `build=sdk` publishes a normal release, and needs the self-hosted runner.
+- `build=sdk` publishes a normal release. It runs on a hosted Windows runner, which
+  downloads Sony's SDK from Sony during the build. The SDK is never committed.
 - `build=stub` publishes a **pre-release** whose title says it cannot tether. Use it to share the interface, never to represent a working build.
 - Leave `tag` empty to upload a workflow artifact without creating a release.
 
@@ -237,7 +237,7 @@ Read [PLAN.md](PLAN.md) for scope, acceptance criteria, milestones and risks.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` builds and tests the Windows path on every push, with the Sony SDK deliberately absent. It proves compilation and unit tests on MSVC. It cannot prove tethering: that needs a camera on a desk, or a self-hosted runner on your own PC.
+`.github/workflows/ci.yml` builds and tests the Windows path on every push, with the Sony SDK deliberately absent. It proves compilation and unit tests on MSVC. It cannot prove tethering: that needs a camera on a desk. The release workflow fetches Sony's SDK, builds the shim against it and smoke-tests the package it built, but no machine in CI has a camera attached.
 
 ## Licence
 

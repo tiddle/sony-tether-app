@@ -169,15 +169,15 @@ struct DeviceInfo {
 
 /// Loading a DLL whose own dependencies live in the same folder.
 ///
-/// `tether_sdk_shim.dll` imports `Cr_Core.dll`, and the two sit together in `sdk/`.
+/// `tether_sdk_shim.dll` imports `Cr_Core.dll`, and the two sit together.
 /// Windows does not search the directory of a DLL being loaded: `LoadLibraryEx`
 /// with no flags looks in the application's directory, System32, the working
 /// directory and PATH. So the shim loads and its dependency does not, and the
 /// failure reads "LoadLibraryExW failed" with nothing to go on.
 ///
 /// Sony's own samples never hit this because their CMake copies the libraries next
-/// to the executable. Our layout keeps them in `sdk/`, which is tidier and travels
-/// better, so we have to tell the loader where to look.
+/// to the executable. The packaged app matches that arrangement, but a
+/// user-supplied SDK can live in any folder, so the loader is told where to look.
 #[cfg(windows)]
 mod windows_load {
     use std::ffi::c_void;
@@ -260,7 +260,7 @@ mod windows_load {
             5 => {
                 " - access denied. Some antivirus and security software blocks newly downloaded DLLs"
             }
-            126 => " - a DLL it depends on was not found. Cr_Core.dll should be beside it in sdk/",
+            126 => " - a DLL it depends on was not found. Cr_Core.dll should be beside it",
             127 => " - a function it needs is missing from one of those DLLs",
             193 => " - not a valid Win32 application, which usually means the wrong architecture",
             998 => " - invalid access to memory",
