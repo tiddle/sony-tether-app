@@ -4,25 +4,9 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
-## Unreleased — for the next build
+## 0.2.0-beta.9 — the small copy, and the full-size file when you want it
 
-Not yet released. Waiting with everything else until one is asked for.
-
-### Fixed
-
-- **The capture list shows what was actually saved, not what the camera said the file was.**
-  In small-copy mode a one-megabyte copy was listed as "12.4 MB" — the size of the original
-  nobody had asked for, and wrong in the direction that makes somebody think the copy failed.
-- **The camera's own preview is no longer fetched while a transfer is running.** That made it
-  the one transfer that ignored the one-at-a-time rule, which is the rule that stops the
-  camera refusing things.
-- **`Save last capture` called the SDK straight from the button**, blocking the window until
-  the camera answered — the note beside it said a worker thread would arrive later, and it
-  has. It is also renamed: in small-copy mode the small copy is *already* saved, so what the
-  button does is fetch the full-size file for that frame. Which is the per-shot version of the
-  option below.
-- **A new connection tries the camera's own preview again**, as the log promises when it says
-  post-view has been switched off for this session.
+Asked for: small copy mode, with the option to download the big file.
 
 ### Changed
 
@@ -32,6 +16,11 @@ Not yet released. Waiting with everything else until one is asked for.
   folder as `<number>-small.jpg`, which is what the capture list and the buttons point at.
 - **`Also download the full-size file` in the Session panel** turns the original back on, and
   the choice is remembered in `tether.toml` as `fetch_originals`.
+- **`Get full-size file` fetches the original for the most recent shot.** The per-shot version
+  of the same thing, for the one frame that is worth the wait.
+
+### Fixed
+
 - **A post-view image that is not smaller than the file is no longer fetched.** The camera's
   `OnNotifyPostViewImage` carries a size, and the listing already gave us the file's, so the
   comparison costs nothing and happens before a byte moves. On this body, in JPEG mode, the
@@ -40,6 +29,15 @@ Not yet released. Waiting with everything else until one is asked for.
   with the second-long one it was meant to replace. When it turns out to be the file,
   post-view is switched off at the camera for the rest of the session so it stops preparing
   them.
+- **The capture list shows what was actually saved.** In small-copy mode a one-megabyte copy
+  was listed as "12.4 MB" — the size of the original nobody had asked for.
+- **The camera's own preview is no longer fetched while a transfer is running.** That made it
+  the one transfer that ignored the one-at-a-time rule, which is the rule that stops the camera
+  refusing things.
+- **`Get full-size file` no longer blocks the window while the camera answers.** The note
+  beside it said a worker thread would arrive later, and it has.
+- **A new connection tries the camera's own preview again**, which is what the log promises
+  when it says post-view has been switched off for this session.
 
 ## 0.2.0-beta.8 — the camera's own preview, and one transfer at a time
 
