@@ -98,6 +98,28 @@ The first two were prompted by reports from the camera, and the reports were aga
 release before them. So they are **answers that have not been tested**, and the honest
 thing is to say so rather than to call them fixed.
 
+## Transfers are disabled while the camera is in a menu
+
+Reported as errors whenever the camera's mode was changed on the body. The log shows why, and
+the camera said so all along:
+
+| Code | Name | Meaning |
+|---|---|---|
+| `0x00008D03` | `CrError_RemoteTransfer_GetContentsDataDisable` | "not now" — transfers are off while the menus are in use |
+| `0x00020011` | `CrNotify_Captured_Event` | a photograph was taken — a notification, logged as a warning |
+| `0x00020035` | `CrWarning_DisplayListChanged_Video_EIGainDisplayList` | the camera's menu changed |
+
+All three were confirmed by compiling against Sony's headers rather than by reading the
+numbers, which had been wrong twice before.
+
+What the app did about it was wrong in a way that made everything worse: it retried at once,
+six times per photograph, one at a time, two seconds apart. The camera refuses for as long as
+the menus are being used, so the queue grew faster than it drained, previews arrived two
+minutes late, and the log — thousands of lines of it — buried the reason under its own noise.
+
+Three refusals in a row now pause transfers for ten seconds, and the log says which menu
+state the camera is in rather than printing a code.
+
 ## A deadlock that read as a crash
 
 Reported as the app crashing when a photograph was taken on the camera over Wi-Fi. Nothing

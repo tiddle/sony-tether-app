@@ -136,6 +136,11 @@ pub enum BackendEvent {
     },
     /// That picture, fetched. A JPEG, ready to show.
     PostViewImage(Vec<u8>),
+    /// A camera setting changed: a dial turned, a menu opened.
+    ///
+    /// Its own event rather than a log line because the camera produces these several times
+    /// a second, and the app is the only place that can decide how often to mention them.
+    PropertyChanged,
     Log(String),
     Error(String),
 }

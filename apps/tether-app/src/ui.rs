@@ -180,6 +180,22 @@ pub struct TetherApp {
     /// Once known, stop asking for small copies at all.
     previews_available: bool,
 
+    /// How many setting changes have arrived since the last one was mentioned.
+    property_changes: u32,
+    /// When the last one was mentioned.
+    last_property_note: Option<std::time::Instant>,
+
+    /// Consecutive "the camera is not accepting transfers" failures.
+    transfer_refusals: u32,
+    /// Transfers are paused until this moment.
+    ///
+    /// The camera refuses transfers while it is in a menu or changing mode, and it says so:
+    /// `CrError_RemoteTransfer_GetContentsDataDisable`. Retrying at once, six times per
+    /// photograph, produced a log full of failures and previews arriving two minutes late
+    /// behind a queue of attempts the camera was never going to accept. Waiting is what the
+    /// message asks for.
+    transfers_paused_until: Option<std::time::Instant>,
+
     /// Copies started but not finished: content id to where it is going.
     in_flight: HashMap<u64, PathBuf>,
     /// Small previews in flight, which arrive long before the originals.
@@ -294,6 +310,10 @@ impl TetherApp {
             newest_capture: None,
             preview_refusals: 0,
             previews_available: true,
+            property_changes: 0,
+            last_property_note: None,
+            transfer_refusals: 0,
+            transfers_paused_until: None,
             in_flight: HashMap::new(),
             previews: HashMap::new(),
             shot_clock: None,
@@ -552,7 +572,14 @@ impl TetherApp {
                     image.filename_hint
                 ));
                 self.note_preview_refusal(&err.to_string());
-                self.queue_retry(image.clone(), RetryKind::Preview);
+                self.note_transfer_state();
+
+                // Only if there is still a point: the refusal above may have been the one
+                // that settled it, and a queue entry for a small copy this camera will never
+                // make is pure delay.
+                if self.previews_available {
+                    self.queue_retry(image.clone(), RetryKind::Preview);
+                }
             }
         }
     }
@@ -566,9 +593,39 @@ impl TetherApp {
             }
             Err(err) => {
                 self.push_log(format!("cannot fetch {}: {err}", image.filename_hint));
+                self.note_transfer_state();
                 self.queue_retry(image, RetryKind::Original(path));
             }
         }
+    }
+
+    /// Notice whether the camera is refusing transfers, and wait if it is.
+    fn note_transfer_state(&mut self) {
+        /// `CrError_RemoteTransfer_GetContentsDataDisable`: "not now".
+        const TRANSFER_DISABLED: i32 = 0x0000_8D03;
+        const REFUSALS_BEFORE_PAUSING: u32 = 3;
+
+        if backend_sdk::last_sdk_error() != TRANSFER_DISABLED {
+            self.transfer_refusals = 0;
+            return;
+        }
+
+        self.transfer_refusals += 1;
+        if self.transfer_refusals < REFUSALS_BEFORE_PAUSING || self.transfers_paused_until.is_some()
+        {
+            return;
+        }
+
+        self.transfers_paused_until =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
+        self.push_log(
+            "the camera is not accepting transfers: it is in a menu, or changing mode".to_owned(),
+        );
+        self.push_log(
+            "  this is the camera saying 'not now' rather than a fault, so the app is waiting \
+             10 seconds instead of asking again at once"
+                .to_owned(),
+        );
     }
 
     /// Count a refused small copy, and give up asking if this camera never produces one.
@@ -633,6 +690,15 @@ impl TetherApp {
     /// One at a time on purpose: each attempt calls into the SDK, and a camera that is busy
     /// writing a file is not helped by several requests at once.
     fn pump_retries(&mut self) {
+        if let Some(until) = self.transfers_paused_until {
+            if std::time::Instant::now() < until {
+                return;
+            }
+            self.transfers_paused_until = None;
+            self.transfer_refusals = 0;
+            self.push_log("asking the camera for transfers again".to_owned());
+        }
+
         if self.retry_queue.is_empty() {
             return;
         }
@@ -652,6 +718,8 @@ impl TetherApp {
         self.last_retry = Some(std::time::Instant::now());
 
         match pending.kind {
+            // Asked for, refused, and given up on: queued before the decision was made.
+            RetryKind::Preview if !self.previews_available => {}
             RetryKind::Preview => {
                 let dest = self
                     .session
@@ -1098,6 +1166,28 @@ impl TetherApp {
                         image.filename_hint, image.size_bytes
                     ));
                     self.captures.push(CaptureRow { image, saved: None });
+                }
+                BackendEvent::PropertyChanged => {
+                    /*
+                     * Several a second while a dial is turned or a menu walked, and each one
+                     * used to produce two lines. Thousands of them buried the lines that
+                     * mattered, so they are counted and mentioned at most every couple of
+                     * seconds.
+                     */
+                    self.property_changes += 1;
+                    let due = self
+                        .last_property_note
+                        .map(|at| at.elapsed().as_secs_f32() >= 2.0)
+                        .unwrap_or(true);
+                    if due {
+                        self.last_property_note = Some(std::time::Instant::now());
+                        let count = std::mem::take(&mut self.property_changes);
+                        if count <= 1 {
+                            self.push_log("camera settings changed".to_owned());
+                        } else {
+                            self.push_log(format!("camera settings changed ({count} times)"));
+                        }
+                    }
                 }
                 BackendEvent::ContentsChanged { slot, added } => {
                     self.push_log(format!("camera reports {added} new item(s) in slot {slot}"));

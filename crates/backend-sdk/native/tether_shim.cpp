@@ -288,6 +288,35 @@ constexpr int kDefaultConnectTimeoutSeconds = 20;
  * values themselves are just an API detail. Only the families and the codes we can
  * plausibly run into are here.
  */
+/// Four uppercase hex digits, for a code nobody has written down yet.
+std::string hex4(CrInt32u value) {
+    char text[16];
+    std::snprintf(text, sizeof(text), "%04X", static_cast<unsigned>(value));
+    return std::string(text);
+}
+
+/// The name Sony gives a warning or notification code.
+///
+/// Warnings share a numbering space with notifications, which is why one of these is
+/// `CrNotify_Captured_Event` — the camera saying it has taken a photograph. Reported as a
+/// warning, it reads as a fault; named, it reads as what it is.
+const char* warning_name(CrInt32u code) {
+    switch (code) {
+        case SCRSDK::CrNotify_Captured_Event:
+            return "a photograph was taken";
+        case SCRSDK::CrWarning_DisplayListChanged_Video_EIGainDisplayList:
+            return "the camera's menu changed";
+        case SCRSDK::CrWarning_ContentsTransferMode_DeviceBusy:
+            return "the camera is busy";
+        case SCRSDK::CrWarning_ContentsTransferMode_CanceledFromCamera:
+            return "the transfer was cancelled on the camera";
+        case SCRSDK::CrWarning_ContentsTransferMode_Invalid:
+            return "not available in this mode";
+        default:
+            return nullptr;
+    }
+}
+
 /// The name Sony gives a contents-transfer notification.
 ///
 /// These are the states of the ContentsTransfer API family's transfer lifecycle —
@@ -414,6 +443,15 @@ bool newer_date(const SCRSDK::CrCaptureDate& candidate,
 }
 
 int32_t fail_sdk(const char* what, SCRSDK::CrError error) {
+    /*
+     * Recorded for every SDK failure, not only the connection refusal.
+     *
+     * The app needs to tell "the camera is not accepting transfers" from everything else —
+     * that one is worth waiting out rather than retrying — and matching on the text of a
+     * message is how that goes wrong later.
+     */
+    g_last_sdk_error = static_cast<int32_t>(error);
+
     char buf[320];
     const char* name = error_name(error);
     if (name != nullptr) {
@@ -490,7 +528,14 @@ public:
     }
 
     void OnPropertyChanged() override {
-        announce("OnPropertyChanged");
+        /*
+         * Not announced.
+         *
+         * The camera reports a property change for every dial and every menu step, several
+         * per second, and each one produced two log lines — which buried the lines that
+         * mattered when a session went wrong. The app is told; the app decides how often to
+         * mention it.
+         */
         emit(TETHER_EV_PROPERTY_CHANGED, 0, "");
     }
 
@@ -576,8 +621,16 @@ public:
     }
 
     void OnWarning(CrInt32u warning) override {
-        announce("OnWarning");
-        emit(TETHER_EV_WARNING, static_cast<int32_t>(warning), "");
+        /*
+         * Most of these are the camera narrating itself — a photograph taken, a menu
+         * opened — and calling them warnings was misleading in both directions: a real
+         * warning looked like noise, and noise looked like a fault.
+         */
+        const char* name = warning_name(warning);
+        std::string message = name != nullptr
+                                  ? std::string("camera says: ") + name
+                                  : "camera warning 0x" + hex4(warning);
+        notify_app(TETHER_EV_LOG, 0, message);
     }
 
     void OnError(CrInt32u error) override {

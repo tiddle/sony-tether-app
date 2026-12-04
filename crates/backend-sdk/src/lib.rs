@@ -182,6 +182,17 @@ pub fn version() -> &'static str {
     option_env!("TETHER_BUILD_TAG").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
+/// The SDK error code behind the last failure, or 0.
+///
+/// For the app to act on a specific code without matching on the text of a message, which is
+/// how that goes wrong later.
+pub fn last_sdk_error() -> i32 {
+    match ffi::loaded() {
+        Some(shim) => shim.last_sdk_error(),
+        None => 0,
+    }
+}
+
 /// Let go of the camera, for good.
 ///
 /// Calling this is not politeness: the SDK claims the USB device, and a process that
@@ -1088,7 +1099,7 @@ fn forward_event(event: i32, code: i32, detail: String) {
             }
             return;
         }
-        ffi::event::PROPERTY_CHANGED => BackendEvent::Log("camera settings changed".to_owned()),
+        ffi::event::PROPERTY_CHANGED => BackendEvent::PropertyChanged,
         /*
          * A contents-transfer notification, not news of a new photograph. In the mode this
          * app connects in, a new photograph is reported as a changed contents list — a slot

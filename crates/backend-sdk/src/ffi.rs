@@ -570,14 +570,7 @@ impl Shim {
             ));
         }
 
-        let transport = if info.connection.eq_ignore_ascii_case("ethernet")
-            || info.connection.to_ascii_lowercase().contains("wifi")
-            || info.connection.to_ascii_lowercase().contains("wi-fi")
-        {
-            Transport::Network
-        } else {
-            Transport::Usb
-        };
+        let transport = transport_from(info.connection.as_str());
 
         let model = if info.model.is_empty() {
             "unknown".to_owned()
@@ -851,6 +844,26 @@ impl Shim {
     }
 }
 
+/// Which transport a camera's connection name means.
+///
+/// A free function with tests because it was wrong: this camera reports `IP`, and the check
+/// looked for "ethernet" and "wifi", so every wireless session was described as being over a
+/// cable — which then made the labels and the advice about wireless connections wrong too.
+fn transport_from(connection: &str) -> Transport {
+    let lowered = connection.to_ascii_lowercase();
+    let network = lowered.contains("ip")
+        || lowered.contains("ethernet")
+        || lowered.contains("wifi")
+        || lowered.contains("wi-fi")
+        || lowered.contains("lan");
+
+    if network {
+        Transport::Network
+    } else {
+        Transport::Usb
+    }
+}
+
 /// Read a NUL-terminated buffer the shim filled in.
 fn buffer_to_string(buffer: &[c_char], written: usize) -> String {
     let bytes: Vec<u8> = buffer
@@ -903,6 +916,23 @@ mod tests {
             buffer[index] = *byte as c_char;
         }
         assert_eq!(buffer_to_string(&buffer, 7), "{\"a\":1}");
+    }
+
+    #[test]
+    fn a_wireless_connection_is_not_described_as_a_cable() {
+        // What this camera reports. It was falling through to USB, so a wireless session
+        // said "over Usb" in the log and got cable advice.
+        assert_eq!(transport_from("IP"), Transport::Network);
+        assert_eq!(transport_from("ip"), Transport::Network);
+
+        // And the other names, which other bodies and other SDK versions use.
+        assert_eq!(transport_from("Ethernet"), Transport::Network);
+        assert_eq!(transport_from("Wi-Fi"), Transport::Network);
+        assert_eq!(transport_from("Wireless LAN"), Transport::Network);
+
+        // A cable is still a cable.
+        assert_eq!(transport_from("USB"), Transport::Usb);
+        assert_eq!(transport_from(""), Transport::Usb);
     }
 
     #[test]
