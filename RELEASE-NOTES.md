@@ -30,7 +30,7 @@ exactly what has and has not been run on hardware.
 
 ## Installing
 
-1. Download `tether-app-0.2.0-beta.11-windows-x86_64.zip` from this release.
+1. Download `tether-app-0.2.0-windows-x86_64.zip` from this release.
 2. Unzip it somewhere permanent and keep the folder together. Sony's libraries are loaded
    from beside `tether-app.exe`, so the files must stay together.
 3. Run `tether-app.exe`. **Windows will warn you the first time**, because the app is not
