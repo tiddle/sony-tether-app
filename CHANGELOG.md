@@ -4,26 +4,47 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
-## Unreleased — for the next build
+## 0.2.0-beta.6 — only the photographs you take
 
-Not yet released. Waiting with everything else until one is asked for.
+Reported as the app downloading the whole card, which is the opposite of what it is for.
 
 ### Fixed
 
 - **The app fetched the whole card instead of only the new photographs.** It decided "new"
   by what it had not seen before, and marked itself baselined after the **first listing,
-  whatever that listing said** — including an empty one, which is easy to get when the
+  whatever that listing said** — including an empty one, which is easy to get while the
   camera is still waking up after connecting. The next listing then looked like a card full
   of new photographs, and the app fetched every one. The decision is now the one the app
   always meant: **taken after connecting**. The camera's capture time is read from its
   contents list and the newest one seen becomes a mark, so only photographs with a later
   time are fetched. An empty first listing establishes nothing, and a camera that reports no
-  times keeps the older rule, applied only after a listing that had content in it.
+  times keeps the older rule, which is never applied before a listing that had content in it.
 - **The app stops asking for a small copy of a photograph when the camera will not make
   one.** `0x00008D03` on every shot is not a busy camera; it is a body that does not do
   this. After three refusals the app says so once and stops asking, instead of six attempts
   per photograph for the rest of the session. The camera's own preview still arrives when it
   offers one.
+- **What is catalogued rather than fetched is now said out loud** —
+  `catalogued 412 photograph(s) already on the card; not fetching them` — so a session that
+  is deliberately quiet cannot be mistaken for one that is stuck.
+
+### Added
+
+- **Content transfers are logged by name.** Sony's `OnNotifyContentsTransfer` reports start,
+  completion, cancellation on the camera and several failure states through one callback. The
+  app printed its numeric code; it now says which state it is.
+
+### Investigated and rejected
+
+- **Fetching photographs by content handle, without listing the card.** It looked like the
+  answer: the camera's notification carries a handle and a file name, and
+  `GetContentsDetailInfo` plus `PullContentsFile` take the handle. It was built, and it was
+  wrong — that callback is the transfer *lifecycle* of another API family, and its completion
+  state carries a file name, so treating it as "new content" starts a transfer whose
+  completion arrives the same way. Fetch the same photograph for ever, once per shot, over
+  Wi-Fi. It also would not have avoided the listing: the handle is supposed to come from
+  `GetContentsHandleList`, which is itself a listing. Reverted whole, and the full reasoning
+  is in [docs/m1-binding.md](docs/m1-binding.md) so it is not attempted a third time.
 
 ## 0.2.0-beta.5 — a deadlock, and a preview that does not give up
 
