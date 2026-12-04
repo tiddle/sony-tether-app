@@ -52,9 +52,6 @@ pub struct AppConfig {
     /// Where captures are written. `None` means a `captures` folder beside the app.
     pub download_dir: Option<PathBuf>,
 
-    /// Prefix for capture file names, as in `capture_0001.ARW`.
-    pub filename_prefix: String,
-
     /// Show each new photograph filling the screen.
     ///
     /// The point of it is the person standing next to the camera: a tethered shoot usually
@@ -105,7 +102,6 @@ impl Default for AppConfig {
         Self {
             sdk_dir: None,
             download_dir: None,
-            filename_prefix: "capture".to_owned(),
             full_screen_on_shutter: true,
             fetch_originals: false,
             wireless_user: String::new(),
@@ -323,7 +319,6 @@ impl AppConfig {
              # download_dir    where captures are saved, as in D:\\Photos\\Tether.\n\
              #                 Leave it out for a captures folder beside the app. A\n\
              #                 relative path is relative to the executable.\n\
-             # filename_prefix first part of each file name, as in capture_0001.ARW.\n\
              # full_screen_on_shutter  show each new photograph filling the screen. Escape\n\
              #                 or F comes back.\n\
              # fetch_originals whether to download the full-size file as well as the small\n\
@@ -363,15 +358,6 @@ impl AppConfig {
                 }
             }
             _ => exe_dir.join("captures"),
-        }
-    }
-
-    /// The prefix, or the default when the file left it empty.
-    pub fn resolve_prefix(&self) -> String {
-        if self.filename_prefix.trim().is_empty() {
-            "capture".to_owned()
-        } else {
-            self.filename_prefix.clone()
         }
     }
 }
@@ -459,7 +445,7 @@ mod tests {
          * start — nor silently turn the feature off, which is what `#[serde(default)]` on a
          * bool would have done.
          */
-        let older = "download_dir = \"D:\\\\Photos\"\nfilename_prefix = \"capture\"\n";
+        let older = "download_dir = \"D:\\\\Photos\"\n";
         let config: AppConfig = toml::from_str(older).expect("an older file should load");
 
         assert_eq!(
@@ -509,7 +495,6 @@ mod tests {
         let config = AppConfig::default();
         assert_eq!(config.sdk_dir, None);
         assert_eq!(config.download_dir, None);
-        assert_eq!(config.resolve_prefix(), "capture");
         assert_eq!(
             config.resolve_download_dir(Path::new("/app")),
             PathBuf::from("/app/captures")
@@ -531,7 +516,6 @@ mod tests {
         let config = AppConfig {
             sdk_dir: Some(PathBuf::from("/opt/sony-sdk")),
             download_dir: Some(PathBuf::from("/photos/shoot")),
-            filename_prefix: "wedding".to_owned(),
             ..AppConfig::default()
         };
         config.save(&path).unwrap();
@@ -543,14 +527,16 @@ mod tests {
     fn unknown_keys_are_ignored_so_an_older_build_still_starts() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(CONFIG_FILE);
+        // `filename_prefix` is one of these now: it was removed, and a settings file that
+        // still carries it must load rather than refuse.
         std::fs::write(
             &path,
-            "filename_prefix = \"x\"\nsomething_from_the_future = true\n",
+            "show_log = false\nfilename_prefix = \"x\"\nsomething_from_the_future = true\n",
         )
         .unwrap();
 
         let config = AppConfig::load(&path).unwrap();
-        assert_eq!(config.filename_prefix, "x");
+        assert!(!config.show_log, "the known keys are still read");
     }
 
     #[test]
@@ -576,15 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_prefix_falls_back_rather_than_making_odd_file_names() {
-        let config = AppConfig {
-            filename_prefix: "   ".to_owned(),
-            ..AppConfig::default()
-        };
-        assert_eq!(config.resolve_prefix(), "capture");
-    }
-
-    #[test]
     fn wireless_credentials_survive_a_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(CONFIG_FILE);
@@ -606,10 +583,10 @@ mod tests {
         // Written before wireless existed: no keys for it, and it must not fail.
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(CONFIG_FILE);
-        std::fs::write(&path, "filename_prefix = \"shoot\"\n").unwrap();
+        std::fs::write(&path, "download_dir = \"/photos/shoot\"\n").unwrap();
 
         let config = AppConfig::load(&path).unwrap();
-        assert_eq!(config.filename_prefix, "shoot");
+        assert_eq!(config.download_dir, Some(PathBuf::from("/photos/shoot")));
         assert!(config.wireless_user.is_empty());
     }
 

@@ -26,8 +26,8 @@ the notes are kept in [docs/live-view.md](docs/live-view.md).
 The window above is version 0.2.0 on a development machine that has no Sony SDK, which is
 why the red line is there: the app says what it cannot find rather than failing silently.
 A packaged release carries Sony's libraries, and that line does not appear. The side panel
-holds the folder, the file-name prefix and the wireless credentials; the log is the same
-text that is written to `log.txt` beside the executable.
+holds the folder, the wireless credentials and the capture list; the log is the same text
+that is written to `log.txt` beside the executable.
 
 ## Target
 
@@ -195,9 +195,6 @@ sdk_dir = "C:\\CrSDK\\SimpleCli\\external\\crsdk"
 # where captures are saved
 download_dir = "D:\\Photos\\2026-11-30-wedding"
 
-# first part of each file name
-filename_prefix = "wedding"
-
 # whether the log panel starts visible
 show_log = true
 ```
@@ -210,9 +207,13 @@ folder beside the app. A relative path is taken as relative to the executable, n
 wherever you happened to start the app — so an install on a memory stick behaves the
 same from Explorer, from a shortcut, and from a terminal.
 
-Change the folder and prefix in the Session panel and press **Save settings**. The
-folder is created when the app starts, so a path that cannot be used says so at once
-rather than at the moment of a shot.
+Files keep the names the camera gave them, so a photograph on disk can be matched to
+the one on the card. The small copy is saved as `<number>-small.jpg`; a collision adds
+`-1`, `-2`, and so on rather than overwriting.
+
+Change the folder in the Session panel and press **Save settings**. The folder is
+created when the app starts, so a path that cannot be used says so at once rather than
+at the moment of a shot.
 
 The environment variables `TETHER_SDK_DIR` and `TETHER_CONFIG` still work, and still
 win over the file, because scripting and CI need them.
