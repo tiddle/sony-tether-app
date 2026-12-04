@@ -4,6 +4,31 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
+## 0.2.0-beta.11 — the prefix box goes, and the queue keeps moving
+
+### Changed
+
+- **The "File name prefix" box is gone from the Session panel.** It never changed a file
+  name: captures are saved under the camera's own name, and the small copy as
+  `<number>-small.jpg`. `filename_prefix` in `tether.toml` is ignored from now on; a file
+  that still carries it loads unchanged.
+
+### Fixed
+
+- **A post-view notification no longer holds up the events behind it.** The event loop
+  returned from the whole function rather than skipping the one notification, so anything
+  queued behind a post-view waited for the next frame — on a burst, that could delay a
+  download's completion notice.
+- **Switching the camera's post-view off no longer does camera work on the drawing
+  thread.** It goes on its own thread, like every other call into the camera.
+- **A failed request for the camera's own preview logs a clean sentence.** It used to
+  print a stray backslash and a run of spaces.
+
+### Notes
+
+- Internal only, no effect on a shoot: the shim's file name has one definition now, shared
+  by the loader and the packager, so a rename cannot update one and miss the other.
+
 ## 0.2.0-beta.10 — the screen fills with each shot
 
 For a tethered shoot there is usually somebody standing next to the camera, and a picture that
