@@ -55,6 +55,14 @@ pub struct AppConfig {
     /// Prefix for capture file names, as in `capture_0001.ARW`.
     pub filename_prefix: String,
 
+    /// Show each new photograph filling the screen.
+    ///
+    /// The point of it is the person standing next to the camera: a tethered shoot usually
+    /// has somebody watching, and a picture that arrives at the size of a postage stamp is
+    /// not what they are waiting for. Escape or F comes back to the panels.
+    #[serde(default = "default_true")]
+    pub full_screen_on_shutter: bool,
+
     /// Fetch the full-size file as well as the small copy.
     ///
     /// Off by default, because a small copy arrives in about a second over Wi-Fi and a
@@ -84,12 +92,21 @@ pub struct AppConfig {
     pub notices_accepted: u32,
 }
 
+/// For settings that are on unless somebody says otherwise.
+///
+/// Spelled out rather than relying on `Default for bool`, so that a setting added later
+/// defaults the way it is meant to and not the way the type happens to.
+fn default_true() -> bool {
+    true
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
             sdk_dir: None,
             download_dir: None,
             filename_prefix: "capture".to_owned(),
+            full_screen_on_shutter: true,
             fetch_originals: false,
             wireless_user: String::new(),
             wireless_password: String::new(),
@@ -307,6 +324,8 @@ impl AppConfig {
              #                 Leave it out for a captures folder beside the app. A\n\
              #                 relative path is relative to the executable.\n\
              # filename_prefix first part of each file name, as in capture_0001.ARW.\n\
+             # full_screen_on_shutter  show each new photograph filling the screen. Escape\n\
+             #                 or F comes back.\n\
              # fetch_originals whether to download the full-size file as well as the small\n\
              #                 copy the camera makes. Off: the small copy only, which is\n\
              #                 what a tethering session usually wants.\n\
@@ -430,6 +449,32 @@ mod tests {
         // And clearing it puts discovery back, which the tests after this one rely on.
         set_config_override(None);
         assert_ne!(AppConfig::discover_path(), path);
+    }
+
+    #[test]
+    fn a_settings_file_written_before_a_setting_existed_still_loads() {
+        /*
+         * The setting added most recently is the one this catches. A file written by an
+         * older build has no `full_screen_on_shutter` line, and the app must not refuse to
+         * start — nor silently turn the feature off, which is what `#[serde(default)]` on a
+         * bool would have done.
+         */
+        let older = "download_dir = \"D:\\\\Photos\"\nfilename_prefix = \"capture\"\n";
+        let config: AppConfig = toml::from_str(older).expect("an older file should load");
+
+        assert_eq!(
+            config.download_dir,
+            Some(PathBuf::from("D:\\Photos")),
+            "and its settings are still read"
+        );
+        assert!(
+            config.full_screen_on_shutter,
+            "a setting added later keeps the default it was given, which is on"
+        );
+        assert!(
+            !config.fetch_originals,
+            "and this one is off unless asked for"
+        );
     }
 
     #[test]

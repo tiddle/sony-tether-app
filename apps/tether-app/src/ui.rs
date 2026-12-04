@@ -200,6 +200,13 @@ pub struct TetherApp {
     /// Fetch the full-size file as well as the small copy. Facebook's "small copy mode",
     /// which is what a tethering session usually wants and what this defaults to.
     fetch_originals: bool,
+    /// Fill the screen with each new photograph.
+    full_screen_on_shutter: bool,
+    /// Set when a new photograph reaches the screen, acted on in `ui` where the context is.
+    ///
+    /// The event handlers have no `egui::Context`, and asking for a viewport command without
+    /// one is not possible, so the wish is recorded here and carried out a moment later.
+    wants_full_screen: bool,
     /// Content ids we have seen, so the same item is not fetched twice. The camera
     /// does not promise an order, so "new" is decided by comparison, not position.
     seen_contents: HashSet<u64>,
@@ -321,6 +328,7 @@ impl TetherApp {
         let (config, config_problem) = AppConfig::load_or_default(&config_path);
         // Read out before the whole config is moved into the struct below.
         let fetch_originals = config.fetch_originals;
+        let full_screen_on_shutter = config.full_screen_on_shutter;
 
         /*
          * Default the download folder to a `captures` directory beside the app,
@@ -374,6 +382,8 @@ impl TetherApp {
             settings_dirty: false,
             auto_download: true,
             fetch_originals,
+            full_screen_on_shutter,
+            wants_full_screen: false,
             log_path: log_path.clone(),
             wireless_user_text: wireless_user,
             wireless_password_text: wireless_password,
@@ -955,6 +965,7 @@ impl TetherApp {
                  the original"
             };
             self.photo.show_with_note(Some(path.clone()), note);
+            self.wants_full_screen = true;
 
             // Saved under its own name in the capture folder, so the list and the buttons
             // point at something real whichever mode the session is in — and at its own
@@ -1060,6 +1071,7 @@ impl TetherApp {
             Some(landed),
             "the full file from the card — saved, and what the camera sends",
         );
+        self.wants_full_screen = true;
 
         // Nothing left to measure against, so the next photograph starts its own clock.
         self.shot_clock = None;
@@ -1133,6 +1145,7 @@ impl TetherApp {
         self.config.download_dir = Some(self.session.root().to_path_buf());
         self.config.filename_prefix = self.session.prefix().to_owned();
         self.config.fetch_originals = self.fetch_originals;
+        self.config.full_screen_on_shutter = self.full_screen_on_shutter;
 
         match self.config.save(&self.config_path) {
             Ok(()) => {
@@ -1437,6 +1450,7 @@ impl TetherApp {
                         .map(|info| format!("{} — just taken", info.model))
                         .unwrap_or_else(|| "just taken".to_owned());
                     self.photo.show_bytes(label, jpeg);
+                    self.wants_full_screen = true;
                 }
                 BackendEvent::Captured(image) => {
                     self.push_log(format!(
@@ -1660,6 +1674,21 @@ impl TetherApp {
                 &mut self.auto_download,
                 "Fetch each photograph as it is taken",
             );
+            if ui
+                .checkbox(
+                    &mut self.full_screen_on_shutter,
+                    "Show each shot full screen",
+                )
+                .on_hover_text(
+                    "For whoever is watching: the photograph fills the screen as it arrives. \
+                     Escape or F comes back, and the next shot fills it again — untick this \
+                     to browse without that happening",
+                )
+                .changed()
+            {
+                self.settings_dirty = true;
+            }
+
             if ui
                 .checkbox(
                     &mut self.fetch_originals,
@@ -2046,6 +2075,21 @@ impl eframe::App for TetherApp {
 
         // Leaving full screen has to work from the keyboard: the buttons are hidden.
         let ctx = ui.ctx().clone();
+
+        /*
+         * A new photograph reached the screen: fill it, if that is what was asked for.
+         *
+         * Done here rather than where the picture was set, because the event handlers have no
+         * `egui::Context` and asking for a viewport command needs one. It waits for the
+         * picture rather than reacting to the shutter itself, so the screen never fills with
+         * the previous shot while the new one is still crossing the wire.
+         */
+        if std::mem::take(&mut self.wants_full_screen)
+            && self.full_screen_on_shutter
+            && !self.full_screen
+        {
+            self.toggle_full_screen(&ctx, true);
+        }
         if self.full_screen && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.toggle_full_screen(&ctx, false);
         }

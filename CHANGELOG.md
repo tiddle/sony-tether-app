@@ -4,6 +4,21 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
+## Unreleased — for the next build
+
+Not yet released. Waiting with everything else until one is asked for.
+
+### Added
+
+- **Each photograph fills the screen as it arrives.** For a tethered shoot there is usually
+  somebody standing next to the camera, and a picture that turns up the size of a postage
+  stamp is not what they are waiting for. Escape or `F` comes back to the panels, and the next
+  shot fills the screen again; untick **Show each shot full screen** to browse without that
+  happening. Remembered in `tether.toml` as `full_screen_on_shutter`.
+
+  It waits for the picture rather than reacting to the shutter itself, so the screen never
+  fills with the *previous* photograph while the new one is still crossing the wire.
+
 ## 0.2.0-beta.9 — the small copy, and the full-size file when you want it
 
 Asked for: small copy mode, with the option to download the big file.
