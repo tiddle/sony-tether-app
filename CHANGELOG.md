@@ -23,6 +23,16 @@ Not yet released. Waiting with everything else until one is asked for.
 - **A wireless connection is no longer described as a cable.** This camera reports its
   connection as `IP`; the check looked for "ethernet", "wifi" and "wi-fi", so every wireless
   session was logged as `over Usb` and given cable advice.
+- **The preview timing is no longer measured from a stale shutter press.** The mark was set
+  when the app fired the shutter and never cleared, so a photograph taken on the camera was
+  reported as arriving "after 114.5s" — a number that means nothing and reads as a fault.
+  It is consumed now, so the next photograph starts its own clock or says there is nothing to
+  time from.
+- **Reconnecting starts a new session, as the log promises.** "Asking again next time the app
+  connects" was printed and never honoured: the flag that stops the app asking for a small
+  copy was set when the camera first refused and never cleared, so one bad session meant no
+  previews for the rest of the run. Everything learned about the previous session is forgotten
+  on connecting.
 
 ### Changed
 

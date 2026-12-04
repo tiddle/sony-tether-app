@@ -236,8 +236,13 @@ bool g_signalled_disconnected = false;
  */
 CrInt32u g_signalled_error = 0;
 
-/* The SDK code behind the last failure, for the caller to turn into advice. */
-int32_t g_last_sdk_error = 0;
+/*
+ * The SDK code behind the last failure, for the caller to turn into advice.
+ *
+ * Atomic: written on whichever thread made the failing call and read from the app's, which
+ * is a different one as soon as a transfer is started from a worker.
+ */
+std::atomic<int32_t> g_last_sdk_error{0};
 
 /*
  * Where the app's callbacks go, and the user pointer that comes with them.
@@ -1740,7 +1745,7 @@ int32_t tether_contents_json(char* buf, int32_t len) {
     return write_out(buf, len, json);
 }
 
-int32_t tether_last_sdk_error(void) { return g_last_sdk_error; }
+int32_t tether_last_sdk_error(void) { return g_last_sdk_error.load(std::memory_order_acquire); }
 
 int32_t tether_pull_preview(uint32_t slot, uint32_t content_id, uint32_t file_id,
                             int32_t kind, const char* dir, const char* name) {

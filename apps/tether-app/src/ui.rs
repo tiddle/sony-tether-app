@@ -759,7 +759,15 @@ impl TetherApp {
              * and printing "0.0s" reads as an impossible transfer rather than as a missing
              * measurement.
              */
-            match self.shot_clock {
+            /*
+             * Consumed, not merely read.
+             *
+             * It used to be left set, so the next photograph — taken on the camera, with no
+             * press here to measure from — was timed from the last press in the app and
+             * reported as "after 114.5s", which is a number that means nothing and looks
+             * like a fault.
+             */
+            match self.shot_clock.take() {
                 Some(at) => self.push_log(format!(
                     "preview on screen after {:.1}s",
                     at.elapsed().as_secs_f32()
@@ -861,6 +869,9 @@ impl TetherApp {
             Some(landed),
             "the full file from the card — saved, and what the camera sends",
         );
+
+        // Nothing left to measure against, so the next photograph starts its own clock.
+        self.shot_clock = None;
     }
 
     /// Catalogue the card shortly after connecting, without fetching any of it.
@@ -1097,10 +1108,25 @@ impl TetherApp {
                         self.session.root().display()
                     ));
 
-                    // Catalogue what is already on the card, without fetching it.
+                    /*
+                     * A new session, so everything learned about the last one goes.
+                     *
+                     * The log promises that a refused small copy is asked for again next
+                     * time the app connects; without this it never was, and the message was
+                     * simply untrue. A camera that has been power-cycled, or reconnected in
+                     * another mode, may answer differently — which is the whole reason to
+                     * ask again.
+                     */
                     self.baseline_done = false;
                     self.listing_started = None;
                     self.listing_attempts = 0;
+                    self.newest_capture = None;
+                    self.previews_available = true;
+                    self.preview_refusals = 0;
+                    self.transfer_refusals = 0;
+                    self.transfers_paused_until = None;
+                    self.retry_queue.clear();
+                    self.retry_counts.clear();
                 }
                 BackendEvent::Disconnected => {
                     self.push_log(
