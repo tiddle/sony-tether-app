@@ -52,15 +52,69 @@ Three fixes in one release cost one of those; three releases cost three. So chan
 accumulate on `main` until they are worth testing together, and a release is an event
 somebody asks for rather than a side effect of merging.
 
-When one is asked for:
+### A release is a commit and a workflow run
 
-```
-gh workflow run release.yml -f build=sdk -f tag=v0.2.0-beta.3 -f publish=true
+**1. Promote the changelog.** Branch from an up-to-date `main`, give the new notes a
+heading that matches the tag, and merge it through a pull request:
+
+```sh
+git checkout main && git pull
+git checkout -b release/0.2.0-beta.11
+# In CHANGELOG.md, wrap the new notes under:  ## 0.2.0-beta.11 — <one line>
+git commit -am "Promote the changelog to 0.2.0-beta.11"
+git push -u origin release/0.2.0-beta.11
+gh pr create --base main --title "Release 0.2.0-beta.11"
 ```
 
-Then write the release notes properly rather than leaving the generated commit list: what
-changed, what is not tested yet, how to install, and the checksum of the zip. A release
-whose notes are a list of commit subjects tells the person downloading it nothing.
+Merge it once CI is green. That merge commit is what the release will point at.
+
+**2. Cut it from `main`.**
+
+```sh
+gh workflow run release.yml --ref main \
+  -f build=sdk -f tag=v0.2.0-beta.11 -f publish=true
+gh run watch
+```
+
+`--ref main` is not optional. The workflow creates the tag at the commit it ran on, so
+running it from a stale branch tags the wrong code.
+
+The workflow fetches Sony's SDK, builds the shim against it, packages the runtime files
+with the app, smoke-tests the zip it built, and publishes it with `checksums.txt`.
+
+`-f build=stub` makes the interface-only pre-release instead. It cannot tether, and its
+name says so.
+
+### Versioning
+
+`[workspace.package] version` stays at the base (`0.2.0`) through the pre-release series;
+the **tag** carries the suffix (`v0.2.0-beta.11`). The workflow stamps the tag into the
+binary as `TETHER_BUILD_TAG`, so the window title and `--version` name the exact build.
+Raise the workspace version to `0.2.0` in the same commit that ends the series.
+
+### Test it before it is public
+
+- CI proves the package loads and finds its own camera files. It cannot prove tethering:
+  no runner has a camera.
+- `-f publish=false` uploads a workflow artifact and creates no release. Dispatch that
+  first, test it on the camera, and only then dispatch again with `publish=true`.
+- If a published build turns out to be wrong, delete the release and its tag, fix the
+  code, and cut a new tag. Never reuse a tag.
+
+### The release notes
+
+Write the notes rather than leaving the generated commit list: what changed, what is not
+tested yet, how to install, and the checksum of the zip. A release whose notes are a list
+of commit subjects tells the person downloading it nothing.
+
+**The SDK job does not do this yet.** It publishes with `gh release create
+--generate-notes` (`.github/workflows/release.yml`), which produces exactly the commit
+list this section argues against. Until that step is changed to take a notes file, as the
+stub job already does, edit the release as soon as it appears:
+
+```sh
+gh release edit v0.2.0-beta.11 --notes-file notes.md
+```
 
 **One release, one user-facing story.** If the notes need three headings called "also fixed
 this", the changes were not related enough to ship together.
