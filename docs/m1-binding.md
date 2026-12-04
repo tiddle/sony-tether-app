@@ -411,49 +411,62 @@ lands intact — needs the camera. That is the next session on the Windows PC.
 Asked, reasonably: the app knows a photograph was just taken, so why ask the card for its
 whole contents?
 
-**In the mode we connect in, it cannot — but there is a second route worth testing.**
+**This was attempted twice. Both attempts rested on a misreading, both were reverted, and the
+listing stays. It is written down here so it is not tried a third time.**
 
-Two different notifications exist, and they carry very different things:
+The tempting callback is this one:
 
-| Callback | Carries | Where |
-|---|---|---|
-| `OnNotifyRemoteTransferContentsListChanged(notify, slot, addSize)` | a slot and a **count** — "1669 added" | The one our app acts on. No ids, so the contents list is the only way to learn `contentId`/`fileId`, which the fetch call needs |
-| `OnNotifyContentsTransfer(notify, contentHandle, filename)` | a **content handle and the file name** | Implemented in Sony's own **RemoteTransfer** sample, so it belongs to our mode |
+```cpp
+void OnNotifyContentsTransfer(CrInt32u notify, CrContentHandle handle, CrChar* filename);
+```
 
-The second one is the interesting one, because there are calls that take a handle directly:
+It carries a **content handle and a file name**, and there are calls that take a handle:
+`GetContentsDetailInfo`, then `PullContentsFile(handle, size, path, name)`, where `size` is
+`Original` or `SmallSize`. That reads like everything needed to fetch a photograph without
+listing anything.
 
-- `GetContentsDetailInfo(deviceHandle, contentHandle, &info)` — a documented prerequisite
-- `PullContentsFile(deviceHandle, contentHandle, size, path, fileName)` — fetch by handle,
-  where `size` is `Original` **or `SmallSize`**
-- `GetContentsThumbnailImage(deviceHandle, contentHandle, &block, &type)` — a thumbnail by
-  handle
+**It is not a new-photograph announcement.** From Sony's status-code reference for
+`PullContentsFile`:
 
-If that notification fires in RemoteTransfer mode on this body, then a photograph can be
-fetched **without listing anything**, and `SmallSize` gives the small copy in the same call —
-which is what the RemoteTransfer compressed-data call keeps refusing with
-`0x00008D03 GetContentsDataDisable`.
+| `notify` | Meaning |
+|---|---|
+| `CrNotify_ContentsTransfer_Start` | acquisition starts — **no file name** |
+| `CrNotify_ContentsTransfer_Complete` | acquisition complete — **file name set** |
+| `CrError_xx` | acquisition failed |
 
-**Confirmed on the A7 IV:** the notification fires in RemoteTransfer mode, so the route is
-open and is now taken. When the camera names a photograph:
+It is the **transfer lifecycle of the ContentsTransfer API family**. The handle belongs to a
+transfer that is happening, not to a photograph that has appeared.
 
-1. `GetContentsDetailInfo(handle)` — the documented prerequisite, and where the size and the
-   camera's own file name come from.
-2. `PullContentsFile(handle, SmallSize, …)` for the small copy, then
-   `PullContentsFile(handle, Original, …)` for the file itself.
+**Why that matters:** treating the completion state as "new content, fetch it" starts a
+transfer — whose completion arrives the same way, with the file name — so the app fetches the
+same photograph again, for ever, on a wireless connection, once per photograph.
 
-No contents list is involved, and the small copy is the same call with one argument
-different — which is why previews work on this route and did not on the other.
+**And the handle route does not avoid the listing even when used as documented.** Sony's
+reference says the handle must come from `GetContentsHandleList`, which is itself a listing of
+a folder's contents. The route trades one listing for another.
 
-**The listing stays, as the fallback.** Two things still need it: a camera that does not
-send this notification, and any failure of the handle route, which falls back rather than
-losing the photograph. And both routes can describe the same photograph, so the app
-remembers the names it has already fetched — otherwise the listing would fetch a second copy
-of everything.
+**What a new photograph actually looks like in the mode we connect in:**
+`OnNotifyRemoteTransferContentsListChanged(notify, slot, addSize)` — a slot and a count, no
+ids. The contents list is the only way from there to the `contentId` and `fileId` that the
+fetch call needs. That is not a limitation worth fighting; it is the API.
 
-Two things already reduce the cost of the listing, whatever the answer:
+So the listing is kept, and its cost is attacked from the other side: it asks for the newest
+date folder only, runs once per photograph rather than twice, and skips everything older than
+the newest capture time already seen.
 
-1. It asks for the **newest date folder only** (`Range_Day`), not every folder on the card.
-2. It runs once per photograph rather than twice, and no longer runs on a card error.
+### What the notification is good for
+
+Naming its states. The app logs content transfers by name now — started, complete, cancelled
+on the camera — which is the honest use of a callback that reports work we asked for.
+
+### The reverted attempt, on the record
+
+Before those states were read, a handle-based fetch was built: a shim entry point, a backend
+method, an app path that fetched whatever the camera named, and a guard so the listing would
+not fetch the same photographs twice. It passed every check the project has — the test suite,
+clippy on both the host and the Windows target, the shim loading with a matching ABI — and it
+was wrong. It was reverted whole, and the check that caught it was reading the callback's
+documentation rather than trusting the shape of its arguments.
 
 ## What M2 adds
 

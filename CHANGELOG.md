@@ -8,17 +8,6 @@ fix to the camera connection.
 
 Not yet released. Waiting with everything else until one is asked for.
 
-### Added
-
-- **Photographs are fetched by the handle the camera supplies, with no card listing.** The
-  camera's own notification names the photograph and hands over its content handle, and
-  `GetContentsDetailInfo` plus `PullContentsFile` need nothing else. The reduced-size copy is
-  the same call with one argument different, so the preview comes from the route that works
-  rather than the one this camera refuses. **The listing remains as the fallback**: a camera
-  that does not send the notification, or a failure of the handle route, still gets its
-  photograph, and the app remembers the names it has already fetched so nothing is fetched
-  twice.
-
 ### Fixed
 
 - **The app fetched the whole card instead of only the new photographs.** It decided "new"
