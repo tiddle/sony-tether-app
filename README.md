@@ -128,18 +128,19 @@ Sony's agreement forbids redistributing are never copied.
 
 ## Publishing a release
 
-Releases are cut by hand:
+Releases are cut by hand from `main`, and only when asked. The full process — promoting
+the changelog, the dry run, versioning and the release notes — is in
+[CONTRIBUTING.md](CONTRIBUTING.md#releasing-only-when-asked-and-then-several-things-at-once).
+In short:
 
 ```powershell
-gh workflow run release.yml -f build=sdk -f tag=v0.2.0 -f publish=true
+gh workflow run release.yml --ref main -f build=sdk -f tag=v0.2.0-beta.11 -f publish=true
 ```
 
-- `build=sdk` publishes a normal release. It runs on a hosted Windows runner, which
-  downloads Sony's SDK from Sony during the build. The SDK is never committed.
-- `build=stub` publishes a **pre-release** whose title says it cannot tether. Use it to share the interface, never to represent a working build.
-- Leave `tag` empty to upload a workflow artifact without creating a release.
-
-Both paths run the tests first, so a red build cannot reach the release page.
+`build=sdk` publishes a working release with Sony's runtime files bundled, built by a
+hosted Windows runner that downloads the SDK from Sony. The SDK is never committed.
+`build=stub` publishes a pre-release that cannot tether. Both run the tests first, so a
+red build cannot reach the release page.
 
 ## Installing it on the computer that takes the photographs
 
