@@ -4,41 +4,36 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
-## Unreleased — for the next build
+## 0.2.0-beta.7 — wait when the camera says not now
 
-Not yet released. Waiting with everything else until one is asked for.
+Reported as errors whenever the camera's mode was changed on the body. The camera had been
+saying why all along; the app had not been listening.
 
 ### Fixed
 
 - **The app stops asking for transfers while the camera is in a menu or changing mode.**
   `0x00008D03`, `CrError_RemoteTransfer_GetContentsDataDisable`, is the camera saying "not
-  now", and it says it for as long as its menus are in use. The app retried at once, six
-  times per photograph, one at a time, two seconds apart; the queue grew faster than it
-  drained, so previews arrived two minutes late and the log filled with failures that were
-  never going to succeed. Three refusals in a row now pause transfers for ten seconds and say
-  why, which is what the message asks for.
+  now", and it stays that way while its menus are in use. The app retried at once, six times
+  per photograph, one at a time, two seconds apart; the queue grew faster than it drained, so
+  previews arrived two minutes late and the log filled with failures that were never going to
+  succeed. Three refusals in a row now pause transfers for ten seconds and say why.
 - **The app no longer keeps asking for a small copy after deciding the camera will not make
   one.** "This camera will not produce a small copy" was followed by five more attempts per
   photograph, because the attempt was queued before the decision was taken.
+- **Reconnecting starts a new session, as the log promises.** "Asking again next time the app
+  connects" was printed and never honoured — the flag was set the first time the camera
+  refused and never cleared, so one bad session meant no previews for the rest of the run.
+- **The preview timing is no longer measured from a stale shutter press.** A photograph taken
+  on the camera was reported as arriving "after 114.5s", timed from the last press in the app.
 - **A wireless connection is no longer described as a cable.** This camera reports its
   connection as `IP`; the check looked for "ethernet", "wifi" and "wi-fi", so every wireless
   session was logged as `over Usb` and given cable advice.
-- **The preview timing is no longer measured from a stale shutter press.** The mark was set
-  when the app fired the shutter and never cleared, so a photograph taken on the camera was
-  reported as arriving "after 114.5s" — a number that means nothing and reads as a fault.
-  It is consumed now, so the next photograph starts its own clock or says there is nothing to
-  time from.
-- **Reconnecting starts a new session, as the log promises.** "Asking again next time the app
-  connects" was printed and never honoured: the flag that stops the app asking for a small
-  copy was set when the camera first refused and never cleared, so one bad session meant no
-  previews for the rest of the run. Everything learned about the previous session is forgotten
-  on connecting.
 
 ### Changed
 
 - **The camera's chatter no longer buries the lines that matter.** A property change — a dial
   turned, a menu opened — produced two log lines, several times a second. They are counted and
-  mentioned at most once every two seconds, and the shim stopped announcing each one.
+  mentioned at most once every two seconds.
 - **Codes that are notifications are no longer called warnings.** `0x00020011` is
   `CrNotify_Captured_Event`: the camera saying it has taken a photograph. It was logged as
   `camera warning 0x00020011`.
