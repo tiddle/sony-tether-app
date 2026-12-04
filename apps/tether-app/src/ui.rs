@@ -43,6 +43,34 @@ const NOTICES: &[(&str, &str)] = &[
 /// is usually the part that has just scrolled past.
 const LOG_LINES_KEPT: usize = 2000;
 
+/// Shorten a long path for a label, keeping both ends.
+///
+/// The end identifies the folder and the start identifies the drive; the middle is what can
+/// go. Plain truncation keeps the start and throws away the end — `C:\Users\windo\Downloads\
+/// tether-app-0.2.0-window…` — which is precisely the part that tells one folder from another.
+///
+/// The full path goes in a hover tooltip wherever this is used, so nothing is hidden, only
+/// moved.
+fn elide(text: &str, max_chars: usize) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    if characters.len() <= max_chars {
+        return text.to_owned();
+    }
+
+    // One ellipsis character takes a place of its own.
+    let room = max_chars.saturating_sub(1);
+
+    // A little more of the end than the start, because the folder name is the part that
+    // distinguishes two paths that share a prefix.
+    let tail = (room * 3) / 5;
+    let head = room - tail;
+
+    let mut shortened: String = characters[..head].iter().collect();
+    shortened.push('…');
+    shortened.extend(&characters[characters.len() - tail..]);
+    shortened
+}
+
 /// Should this photograph be fetched?
 ///
 /// The rule the app is meant to follow: **what was taken after connecting**, and nothing
@@ -1368,19 +1396,31 @@ impl TetherApp {
             );
         }
 
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("files land in {}", self.session.root().display()))
-                    .weak(),
-            );
-            if ui
-                .small_button("Open folder")
-                .on_hover_text("Show this folder in a file manager")
-                .clicked()
-            {
-                self.open_capture_folder();
-            }
-        });
+        /*
+         * The folder on its own line, shortened; the button below it.
+         *
+         * Side by side, a long path pushed the button off the edge of the panel, and the
+         * label ran under it. Truncation alone would have cut the end of the path, which is
+         * the part that says which folder it is, so it is the middle that goes.
+         */
+        let folder = self.session.root().display().to_string();
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("files land in {}", elide(&folder, 29))).weak(),
+            )
+            // Truncation as well as elision, because a character count is a guess about
+            // width: this panel is narrow, and a path that wraps to two lines shifts
+            // everything below it.
+            .truncate(),
+        )
+        .on_hover_text(&folder);
+        if ui
+            .small_button("Open folder")
+            .on_hover_text("Show this folder in a file manager")
+            .clicked()
+        {
+            self.open_capture_folder();
+        }
 
         let can_transfer = self
             .info
@@ -1420,9 +1460,14 @@ impl TetherApp {
                 .weak(),
             );
         });
-        ui.label(
-            egui::RichText::new(format!("settings file: {}", self.config_path.display())).weak(),
-        );
+        let settings = self.config_path.display().to_string();
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("settings file: {}", elide(&settings, 28))).weak(),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&settings);
         ui.add_space(8.0);
 
         ui.separator();
@@ -1854,6 +1899,37 @@ mod tests {
     /// and since CI ran only the camera crates, nothing noticed.
     fn ours() -> PathBuf {
         Path::new("photos").join("captures").join("DSC07401.JPG")
+    }
+
+    #[test]
+    fn a_long_path_keeps_the_part_that_identifies_it() {
+        // Short enough: left exactly as it is.
+        assert_eq!(elide("C:\\photos", 46), "C:\\photos");
+
+        // Long: the drive at one end and the folder at the other are both still there, and
+        // the whole thing fits.
+        let long = "C:\\Users\\windo\\Downloads\\tether-app-0.2.0-windows-x86_64\\captures";
+        let short = elide(long, 46);
+        assert!(short.chars().count() <= 46, "still too long: {short}");
+        assert!(short.starts_with("C:\\Users"), "got: {short}");
+        assert!(
+            short.ends_with("captures"),
+            "the folder is the point: {short}"
+        );
+        assert!(short.contains('…'), "got: {short}");
+
+        // Exactly the limit, and one over, to catch an off-by-one at the boundary.
+        assert_eq!(elide("abcd", 4), "abcd");
+        assert_eq!(elide("abcde", 4).chars().count(), 4);
+    }
+
+    #[test]
+    fn eliding_a_path_does_not_break_a_character() {
+        // Paths are not always ASCII, and slicing a String by bytes would panic here.
+        let unicode = "/home/utilisateur/Тетради/写真/captures";
+        let short = elide(unicode, 20);
+        assert!(short.chars().count() <= 20, "got: {short}");
+        assert!(short.ends_with("captures"), "got: {short}");
     }
 
     #[test]

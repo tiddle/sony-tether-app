@@ -4,6 +4,21 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
+## Unreleased — for the next build
+
+Not yet released. Waiting with everything else until one is asked for.
+
+### Changed
+
+- **Long paths in the side panel are shortened in the middle, and never wrap.** The capture
+  folder and the settings file were printed in full, which pushed the `Open folder` button off
+  the edge of a narrow panel and wrapped the path onto a second line, shifting everything
+  below it. Both keep the drive at one end and the folder at the other — the middle is what
+  goes, because the folder name is the part that tells two paths apart — and the full path is
+  in the tooltip.
+- **`Open folder` sits on its own line**, below the folder it opens, rather than beside a path
+  of unpredictable length.
+
 ## 0.2.0-beta.7 — wait when the camera says not now
 
 Reported as errors whenever the camera's mode was changed on the body. The camera had been
