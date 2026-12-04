@@ -54,14 +54,18 @@ somebody asks for rather than a side effect of merging.
 
 ### A release is a commit and a workflow run
 
-**1. Promote the changelog.** Branch from an up-to-date `main`, give the new notes a
-heading that matches the tag, and merge it through a pull request:
+**1. Promote the changelog, and write the release notes.** Branch from an up-to-date
+`main` and make two edits in one commit: give the new changelog notes a heading that
+matches the tag, and fill in `RELEASE-NOTES.md` (see *The release notes* below). Merge it
+through a pull request.
 
 ```sh
 git checkout main && git pull
 git checkout -b release/0.2.0-beta.11
-# In CHANGELOG.md, wrap the new notes under:  ## 0.2.0-beta.11 — <one line>
-git commit -am "Promote the changelog to 0.2.0-beta.11"
+# CHANGELOG.md:      wrap the new notes under:  ## 0.2.0-beta.11 — <one line>
+# RELEASE-NOTES.md:  what changed, what is untested, how to install, the Windows warning
+git add CHANGELOG.md RELEASE-NOTES.md
+git commit -m "Promote the changelog to 0.2.0-beta.11"
 git push -u origin release/0.2.0-beta.11
 gh pr create --base main --title "Release 0.2.0-beta.11"
 ```
@@ -103,26 +107,22 @@ Raise the workspace version to `0.2.0` in the same commit that ends the series.
 
 ### The release notes
 
-Write the notes rather than leaving the generated commit list: what changed, what is not
-tested yet, how to install, and the checksum of the zip. A release whose notes are a list
-of commit subjects tells the person downloading it nothing.
+The notes come from `RELEASE-NOTES.md`, filled in by the release pull request. Write what
+the person downloading the zip needs: what changed, what is not tested yet, and how to
+install. A release whose notes are a generated commit list tells them nothing.
 
-**The SDK job does not do this yet.** It publishes with `gh release create
---generate-notes` (`.github/workflows/release.yml`), which produces exactly the commit
-list this section argues against. Until that step is changed to take a notes file, as the
-stub job already does, edit the release as soon as it appears:
-
-```sh
-gh release edit v0.2.0-beta.11 --notes-file notes.md
-```
+The publish step appends a `### Checksums` section with the SHA256 of every zip, because
+that cannot be written before the build exists. The `notes` input of the workflow names
+the file and defaults to `RELEASE-NOTES.md`; the step refuses to publish if the file is
+missing or empty, so a release without notes fails rather than shipping a stub.
 
 **One release, one user-facing story.** If the notes need three headings called "also fixed
 this", the changes were not related enough to ship together.
 
 **Mention the Windows warning.** Every release triggers SmartScreen, because the app is
 unsigned. A release whose notes do not say so gets its first reply as "is this a virus?".
-Point at [docs/windows-warning.md](docs/windows-warning.md) and give the SHA256 of the zip,
-which the publish step already writes to `checksums.txt`.
+Point at [docs/windows-warning.md](docs/windows-warning.md); the SHA256 it should carry is
+in the checksums section the publish step appends.
 
 ## Reporting a tethering bug
 

@@ -42,6 +42,10 @@ on:
         description: "Create a GitHub Release for that tag."
         type: boolean
         default: false
+      notes:
+        description: "Markdown file in the repository holding the release notes. The zip's checksums are appended automatically."
+        type: string
+        default: "RELEASE-NOTES.md"
 
 concurrency:
   group: ${{ github.workflow }}-${{ inputs.build }}-${{ inputs.tag }}
@@ -195,11 +199,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+          NOTES: ${{ inputs.notes }}
         run: |
           set -euo pipefail
+
+          # The notes are written by hand, in the release pull request. A generated commit
+          # list tells the person downloading the zip nothing about what changed, what is
+          # untested, or how to install it. See CONTRIBUTING.md.
+          if [ ! -s "$NOTES" ]; then
+            echo "no release notes: '$NOTES' is missing or empty." >&2
+            echo "Write it in the release pull request, or point the notes input at another file." >&2
+            exit 1
+          fi
+
           # Written from inside dist so the file names a bare file name. The first version
           # wrote `dist/...`, which is not what anybody has after downloading.
           (cd dist && sha256sum *.zip) > checksums.txt
+
+          # The checksum cannot be written by hand before the build exists, so it is
+          # appended here. Everything before it is the human part.
+          {
+            cat "$NOTES"
+            echo
+            echo "### Checksums"
+            echo '```'
+            (cd dist && sha256sum *.zip)
+            echo '```'
+          } > release-body.md
 
           # Published as a normal release, deliberately, even though the tag says alpha or
           # beta.
@@ -211,7 +237,7 @@ jobs:
           # and the version string already says what it is.
           gh release create "$TAG" dist/*.zip checksums.txt \
             --title "$TAG" \
-            --generate-notes
+            --notes-file release-body.md
 
   stub:
     name: package (app only, cannot tether)
