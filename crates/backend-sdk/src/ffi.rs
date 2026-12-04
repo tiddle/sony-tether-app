@@ -434,13 +434,7 @@ pub fn describe_dll_error(code: u32) -> &'static str {
 
 /// File name the shim must have, per platform.
 pub fn shim_file_name() -> &'static str {
-    if cfg!(windows) {
-        "tether_sdk_shim.dll"
-    } else if cfg!(target_os = "macos") {
-        "libtether_sdk_shim.dylib"
-    } else {
-        "libtether_sdk_shim.so"
-    }
+    shim_name::SHIM_FILE
 }
 
 fn shim_path(dir: &Path) -> std::path::PathBuf {
