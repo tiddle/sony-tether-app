@@ -4,6 +4,27 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
+## Unreleased — for the next build
+
+Not yet released. Waiting with everything else until one is asked for.
+
+### Changed
+
+- **The app fetches the camera's small copy of each photograph, not the full-size file.** A
+  small copy arrives in about a second over Wi-Fi; a 33 MP original takes about twenty, and a
+  tethering session is usually about seeing the shot. The small copy is saved in the capture
+  folder as `<number>-small.jpg`, which is what the capture list and the buttons point at.
+- **`Also download the full-size file` in the Session panel** turns the original back on, and
+  the choice is remembered in `tether.toml` as `fetch_originals`.
+- **A post-view image that is not smaller than the file is no longer fetched.** The camera's
+  `OnNotifyPostViewImage` carries a size, and the listing already gave us the file's, so the
+  comparison costs nothing and happens before a byte moves. On this body, in JPEG mode, the
+  "post-view image" *is* the JPEG — 14,402,601 bytes offered for a 14,402,601-byte file, twice,
+  for two different shots. Fetching that as a preview was a twenty-second transfer competing
+  with the second-long one it was meant to replace. When it turns out to be the file,
+  post-view is switched off at the camera for the rest of the session so it stops preparing
+  them.
+
 ## 0.2.0-beta.8 — the camera's own preview, and one transfer at a time
 
 Reported as previews not keeping up with rapid shutter presses. Two answers: ask the camera to
