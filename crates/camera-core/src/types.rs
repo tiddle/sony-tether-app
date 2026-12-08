@@ -110,7 +110,6 @@ pub enum BackendEvent {
     Connected(CameraInfo),
     Disconnected,
     Frame(FrameRef),
-    Captured(CapturedImage),
     /// The camera says its card changed: something new to fetch. `added` is how
     /// many items appeared, when the camera bothers to say.
     ContentsChanged {
