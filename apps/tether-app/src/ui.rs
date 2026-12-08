@@ -138,6 +138,68 @@ enum PullOutcome {
     },
 }
 
+/// One piece of work for the transfer worker.
+enum Job {
+    /// Fetch one capture, the small copy or the original.
+    Transfer(Queued),
+    /// Fetch the camera's own preview of the shot just taken.
+    PostView { size: u64 },
+}
+
+/// The one thread that talks to the camera for copies.
+///
+/// There used to be a thread per transfer, which on a burst is a thread per shot. The
+/// worker runs them in order, which is also the one-transfer-at-a-time rule, and it stops
+/// when the queue is dropped.
+fn spawn_transfer_worker(
+    jobs: Receiver<Job>,
+    outcomes: Sender<PullOutcome>,
+    events: Sender<BackendEvent>,
+) {
+    std::thread::Builder::new()
+        .name("transfer".to_owned())
+        .spawn(move || {
+            while let Ok(job) = jobs.recv() {
+                match job {
+                    Job::Transfer(queued) => {
+                        let result = if queued.preview {
+                            backend_sdk::pull_preview(&queued.image, &queued.dest)
+                        } else {
+                            backend_sdk::pull_content(&queued.image, &queued.dest)
+                        };
+
+                        let outcome = match result {
+                            Ok(()) => PullOutcome::Started(queued),
+                            Err(err) => PullOutcome::Failed {
+                                message: format!(
+                                    "cannot fetch {}{}: {err}",
+                                    queued.image.filename_hint,
+                                    if queued.preview { " (small copy)" } else { "" }
+                                ),
+                                // Read here, while it is still the last one, rather than
+                                // from the app's thread after something else may have failed.
+                                code: backend_sdk::last_sdk_error(),
+                                queued,
+                            },
+                        };
+                        let _ = outcomes.send(outcome);
+                    }
+                    Job::PostView { size } => match backend_sdk::fetch_post_view(size) {
+                        Ok(jpeg) => {
+                            let _ = events.send(BackendEvent::PostViewImage(jpeg));
+                        }
+                        Err(err) => {
+                            let _ = events.send(BackendEvent::Log(format!(
+                                "could not fetch the camera's preview: {err}"
+                            )));
+                        }
+                    },
+                }
+            }
+        })
+        .expect("the transfer worker thread should start");
+}
+
 /// Where the app thinks the connection stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Status {
@@ -235,9 +297,10 @@ pub struct TetherApp {
     /// where several transfers overlap.
     active_transfer: Option<std::time::Instant>,
 
-    /// What the worker threads report back.
-    pull_tx: std::sync::mpsc::Sender<PullOutcome>,
-    pull_rx: std::sync::mpsc::Receiver<PullOutcome>,
+    /// The queue the transfer worker reads. Dropping it lets the worker finish.
+    job_tx: Sender<Job>,
+    /// What the transfer worker reports back.
+    pull_rx: Receiver<PullOutcome>,
 
     /// The capture time of the newest photograph seen so far.
     ///
@@ -313,9 +376,11 @@ pub struct TetherApp {
 
 impl TetherApp {
     pub fn new() -> Self {
-        // The workers that start transfers report back here.
+        // The transfer worker reports back here.
         let (pull_tx, pull_rx) = std::sync::mpsc::channel();
+        let (job_tx, job_rx) = channel();
         let (events_tx, events_rx) = channel();
+        spawn_transfer_worker(job_rx, pull_tx, events_tx.clone());
 
         let capabilities = match CameraCapabilities::embedded() {
             Ok(caps) => caps,
@@ -400,7 +465,7 @@ impl TetherApp {
             pending_originals: std::collections::VecDeque::new(),
             retry_counts: HashMap::new(),
             active_transfer: None,
-            pull_tx,
+            job_tx,
             pull_rx,
             newest_capture: None,
             preview_refusals: 0,
@@ -873,7 +938,6 @@ impl TetherApp {
             return;
         };
 
-        let sender = self.pull_tx.clone();
         let for_worker = Queued {
             image: queued.image.clone(),
             dest: queued.dest.clone(),
@@ -881,34 +945,7 @@ impl TetherApp {
             not_before: None,
         };
 
-        std::thread::spawn(move || {
-            let result = if for_worker.preview {
-                backend_sdk::pull_preview(&for_worker.image, &for_worker.dest)
-            } else {
-                backend_sdk::pull_content(&for_worker.image, &for_worker.dest)
-            };
-
-            let outcome = match result {
-                Ok(()) => PullOutcome::Started(for_worker),
-                Err(err) => PullOutcome::Failed {
-                    message: format!(
-                        "cannot fetch {}{}: {err}",
-                        for_worker.image.filename_hint,
-                        if for_worker.preview {
-                            " (small copy)"
-                        } else {
-                            ""
-                        }
-                    ),
-                    // Read here, while it is still the last one, rather than from the app's
-                    // thread after something else may have failed.
-                    code: backend_sdk::last_sdk_error(),
-                    queued: for_worker,
-                },
-            };
-
-            let _ = sender.send(outcome);
-        });
+        let _ = self.job_tx.send(Job::Transfer(for_worker));
 
         self.active_transfer = Some(std::time::Instant::now());
     }
@@ -1428,23 +1465,13 @@ impl TetherApp {
                     }
 
                     /*
-                     * Fetching it takes a moment and is an SDK call, so it happens on its own
-                     * thread and comes back as PostViewImage — never on this one.
+                     * Fetching it takes a moment and is an SDK call, so the transfer worker
+                     * does it and it comes back as PostViewImage — never on this one.
                      */
                     self.push_log(format!(
                         "the camera has a preview of {filename} ({size} bytes); fetching it"
                     ));
-                    let sender = self.events_tx.clone();
-                    std::thread::spawn(move || match backend_sdk::fetch_post_view(size) {
-                        Ok(jpeg) => {
-                            let _ = sender.send(BackendEvent::PostViewImage(jpeg));
-                        }
-                        Err(err) => {
-                            let _ = sender.send(BackendEvent::Log(format!(
-                                "could not fetch the camera's preview: {err}"
-                            )));
-                        }
-                    });
+                    let _ = self.job_tx.send(Job::PostView { size });
                 }
                 BackendEvent::PostViewImage(jpeg) => {
                     self.push_log(format!(
