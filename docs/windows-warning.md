@@ -32,7 +32,7 @@ Two steps, and the first one is worth the thirty seconds.
 notes. In PowerShell, in the folder you unzipped:
 
 ```powershell
-Get-FileHash .\tether-app-0.2.0-windows-x86_64.zip -Algorithm SHA256
+Get-ChildItem .\tether-app-*-windows-x86_64.zip | Get-FileHash -Algorithm SHA256
 ```
 
 The value must match the one in the release notes. If it does not, do not run it: download
@@ -41,7 +41,7 @@ it again, and tell us if it still differs.
 **2. Clear the mark of the web.** Either unblock the zip before extracting:
 
 ```powershell
-Unblock-File .\tether-app-0.2.0-windows-x86_64.zip
+Unblock-File .\tether-app-*-windows-x86_64.zip
 ```
 
 Or, if you have already extracted it, unblock the executable:
