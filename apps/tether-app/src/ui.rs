@@ -1459,17 +1459,6 @@ impl TetherApp {
                     self.photo.show_bytes(label, jpeg);
                     self.wants_full_screen = true;
                 }
-                BackendEvent::Captured(image) => {
-                    self.push_log(format!(
-                        "captured {} ({} bytes)",
-                        image.filename_hint, image.size_bytes
-                    ));
-                    self.captures.push(CaptureRow {
-                        image,
-                        saved: None,
-                        saved_size: None,
-                    });
-                }
                 BackendEvent::PropertyChanged => {
                     /*
                      * Several a second while a dial is turned or a menu walked, and each one

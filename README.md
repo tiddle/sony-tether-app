@@ -63,7 +63,7 @@ of these that exists wins:
 
 See [docs/sdk-layout.md](docs/sdk-layout.md).
 
-Without that variable the build still succeeds, but it compiles a stub backend that reports "SDK not configured". **Never ship a release built that way.**
+Without that variable the app still builds, because the shim is loaded at runtime rather than linked. It starts and says which SDK directory it looked in and what it found. It cannot tether, and a package with no shim is refused at packaging time rather than shipped by accident.
 
 ## Build
 
