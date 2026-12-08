@@ -77,10 +77,30 @@ struct ReleaseOptions {
     shim: Option<PathBuf>,
 }
 
+/// The version to name the artifact after.
+///
+/// The release tag when the workflow set one, so the zip, the release and the binary
+/// agree; the crate version for a hand build. A leading `v` is dropped, so the tag
+/// `v0.2.0-beta.11` names the zip `tether-app-0.2.0-beta.11-...`.
+fn build_version() -> String {
+    artifact_version(env::var("TETHER_BUILD_TAG").ok().as_deref())
+}
+
+/// The naming rule, separated from the environment so it can be tested.
+fn artifact_version(tag: Option<&str>) -> String {
+    let tag = tag.unwrap_or("").trim();
+    let tag = tag.strip_prefix('v').unwrap_or(tag);
+    if tag.is_empty() {
+        env!("CARGO_PKG_VERSION").to_owned()
+    } else {
+        tag.to_owned()
+    }
+}
+
 fn release(args: &[String]) -> Result<(), String> {
     let options = parse_release_options(args)?;
 
-    let version = env!("CARGO_PKG_VERSION");
+    let version = build_version();
     let target = format!("{}-{}", env::consts::OS, env::consts::ARCH);
 
     /*
@@ -185,11 +205,11 @@ fn release(args: &[String]) -> Result<(), String> {
         write_manifest(&sdk_dir, &shim_name)?;
     }
 
-    let info = build_info(version, &target, shim.as_deref(), bundled);
+    let info = build_info(&version, &target, shim.as_deref(), bundled);
     fs::write(staging.join("BUILD-INFO.txt"), info)
         .map_err(|err| format!("cannot write BUILD-INFO.txt: {err}"))?;
 
-    let readme = start_here_text(version, shim.is_some());
+    let readme = start_here_text(&version, shim.is_some());
     fs::write(staging.join("START-HERE.txt"), readme)
         .map_err(|err| format!("cannot write START-HERE.txt: {err}"))?;
 
@@ -914,6 +934,19 @@ fn sha256_of(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_artifact_is_named_after_the_release_tag() {
+        // The trap this closes: with the crate version alone, every beta's zip was
+        // `tether-app-0.2.0-...` and no two could be told apart.
+        assert_eq!(artifact_version(Some("v0.2.0-beta.11")), "0.2.0-beta.11");
+        assert_eq!(artifact_version(Some("0.3.0")), "0.3.0");
+        assert_eq!(artifact_version(Some("  v1.2.3  ")), "1.2.3");
+
+        // No tag, or a blank one, keeps the old behaviour: the crate version.
+        assert_eq!(artifact_version(None), env!("CARGO_PKG_VERSION"));
+        assert_eq!(artifact_version(Some("   ")), env!("CARGO_PKG_VERSION"));
+    }
 
     #[test]
     fn development_files_are_left_behind() {
