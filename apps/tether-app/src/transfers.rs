@@ -1,0 +1,245 @@
+//! The copies waiting for the camera, and the one worker that runs them.
+//!
+//! This is the first piece of the `TetherApp` refactor (#9) to leave `ui.rs`. The ordering
+//! rule — one transfer at a time, previews before originals — used to be spread through
+//! the window code and could only be checked by hand on a camera. It is here now, with
+//! tests that need no window and no hardware.
+//!
+//! What stays in `ui.rs` for now is the bookkeeping around it: which content ids are in
+//! flight, how many times a transfer has been retried, and when to pause. Moving that here
+//! is the next slice.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::Instant;
+
+use camera_core::{BackendEvent, CapturedImage};
+
+/// One transfer waiting to be started.
+///
+/// Holds everything the worker needs, because starting a transfer happens on another
+/// thread: what to fetch, where it goes, and whether it is the small copy.
+pub(crate) struct Queued {
+    pub(crate) image: CapturedImage,
+    pub(crate) dest: PathBuf,
+    pub(crate) preview: bool,
+    /// Not before this moment. A first attempt has none, so a shot's preview starts at once;
+    /// a retry waits, so a camera that is busy is not hammered.
+    pub(crate) not_before: Option<Instant>,
+}
+
+impl Queued {
+    fn ready(&self, now: Instant) -> bool {
+        self.not_before.map(|at| at <= now).unwrap_or(true)
+    }
+}
+
+/// What the worker did with a transfer it was asked to start.
+pub(crate) enum PullOutcome {
+    Started(Queued),
+    Failed {
+        queued: Queued,
+        message: String,
+        /// The SDK code, read in the worker while it is still the last one.
+        code: i32,
+    },
+}
+
+/// One piece of work for the transfer worker.
+pub(crate) enum Job {
+    /// Fetch one capture, the small copy or the original.
+    Transfer(Queued),
+    /// Fetch the camera's own preview of the shot just taken.
+    PostView { size: u64 },
+}
+
+/// The transfers waiting to be started, in the order they will run.
+///
+/// Previews first, and an original may not jump ahead of a preview that is waiting. That is
+/// the whole of "previews have priority": not a thread priority, which would do nothing on
+/// a link that is already saturated, but an order.
+#[derive(Default)]
+pub(crate) struct TransferQueue {
+    previews: VecDeque<Queued>,
+    originals: VecDeque<Queued>,
+}
+
+impl TransferQueue {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn push_preview(&mut self, queued: Queued) {
+        self.previews.push_back(queued);
+    }
+
+    pub(crate) fn push_original(&mut self, queued: Queued) {
+        self.originals.push_back(queued);
+    }
+
+    /// For something somebody just pressed a button for: it goes before whatever is waiting
+    /// in its own queue, but still behind a preview.
+    pub(crate) fn push_original_front(&mut self, queued: Queued) {
+        self.originals.push_front(queued);
+    }
+
+    /// The next transfer that may start now, if any.
+    pub(crate) fn next_ready(&mut self, now: Instant) -> Option<Queued> {
+        match self.previews.front() {
+            Some(front) if front.ready(now) => self.previews.pop_front(),
+            Some(_) => None,
+            None => match self.originals.front() {
+                Some(front) if front.ready(now) => self.originals.pop_front(),
+                _ => None,
+            },
+        }
+    }
+
+    /// Drop everything waiting. Used when the session ends.
+    pub(crate) fn clear(&mut self) {
+        self.previews.clear();
+        self.originals.clear();
+    }
+
+    /// Stop asking for small copies, keeping the originals that are already queued.
+    pub(crate) fn clear_previews(&mut self) {
+        self.previews.clear();
+    }
+}
+
+/// The one thread that talks to the camera for copies.
+///
+/// There used to be a thread per transfer, which on a burst is a thread per shot. The
+/// worker runs them in order, which is also the one-transfer-at-a-time rule, and it stops
+/// when the queue is dropped.
+pub(crate) fn spawn_transfer_worker(
+    jobs: Receiver<Job>,
+    outcomes: Sender<PullOutcome>,
+    events: Sender<BackendEvent>,
+) {
+    std::thread::Builder::new()
+        .name("transfer".to_owned())
+        .spawn(move || {
+            while let Ok(job) = jobs.recv() {
+                match job {
+                    Job::Transfer(queued) => {
+                        let result = if queued.preview {
+                            backend_sdk::pull_preview(&queued.image, &queued.dest)
+                        } else {
+                            backend_sdk::pull_content(&queued.image, &queued.dest)
+                        };
+
+                        let outcome = match result {
+                            Ok(()) => PullOutcome::Started(queued),
+                            Err(err) => PullOutcome::Failed {
+                                message: format!(
+                                    "cannot fetch {}{}: {err}",
+                                    queued.image.filename_hint,
+                                    if queued.preview { " (small copy)" } else { "" }
+                                ),
+                                // Read here, while it is still the last one, rather than
+                                // from the app's thread after something else may have failed.
+                                code: backend_sdk::last_sdk_error(),
+                                queued,
+                            },
+                        };
+                        let _ = outcomes.send(outcome);
+                    }
+                    Job::PostView { size } => match backend_sdk::fetch_post_view(size) {
+                        Ok(jpeg) => {
+                            let _ = events.send(BackendEvent::PostViewImage(jpeg));
+                        }
+                        Err(err) => {
+                            let _ = events.send(BackendEvent::Log(format!(
+                                "could not fetch the camera's preview: {err}"
+                            )));
+                        }
+                    },
+                }
+            }
+        })
+        .expect("the transfer worker thread should start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queued(name: &str, preview: bool, not_before: Option<Instant>) -> Queued {
+        Queued {
+            image: CapturedImage {
+                handle: 1,
+                filename_hint: name.to_owned(),
+                size_bytes: 0,
+                captured: String::new(),
+            },
+            dest: PathBuf::from(name),
+            preview,
+            not_before,
+        }
+    }
+
+    #[test]
+    fn previews_go_before_originals() {
+        let mut queue = TransferQueue::new();
+        queue.push_original(queued("a.ARW", false, None));
+        queue.push_preview(queued("a-small.jpg", true, None));
+
+        let now = Instant::now();
+        assert!(queue.next_ready(now).unwrap().preview);
+        assert!(!queue.next_ready(now).unwrap().preview);
+    }
+
+    #[test]
+    fn an_original_never_jumps_a_waiting_preview() {
+        let mut queue = TransferQueue::new();
+        // The preview is not ready yet; an original that is ready must still wait.
+        let later = Instant::now() + std::time::Duration::from_secs(5);
+        queue.push_preview(queued("a-small.jpg", true, Some(later)));
+        queue.push_original(queued("a.ARW", false, None));
+
+        assert!(queue.next_ready(Instant::now()).is_none());
+        // Once the preview is due, it goes first, as it should.
+        assert!(queue.next_ready(later).unwrap().preview);
+    }
+
+    #[test]
+    fn a_retry_waits_until_its_time() {
+        let mut queue = TransferQueue::new();
+        let later = Instant::now() + std::time::Duration::from_secs(2);
+        queue.push_original(queued("a.ARW", false, Some(later)));
+
+        assert!(queue.next_ready(Instant::now()).is_none());
+        assert!(queue.next_ready(later).is_some());
+    }
+
+    #[test]
+    fn a_pressed_button_goes_to_the_front_of_its_queue() {
+        let mut queue = TransferQueue::new();
+        queue.push_original(queued("first.ARW", false, None));
+        queue.push_original_front(queued("pressed.ARW", false, None));
+
+        let now = Instant::now();
+        assert_eq!(
+            queue.next_ready(now).unwrap().image.filename_hint,
+            "pressed.ARW"
+        );
+        assert_eq!(
+            queue.next_ready(now).unwrap().image.filename_hint,
+            "first.ARW"
+        );
+    }
+
+    #[test]
+    fn clearing_previews_keeps_the_originals() {
+        let mut queue = TransferQueue::new();
+        queue.push_preview(queued("a-small.jpg", true, None));
+        queue.push_original(queued("a.ARW", false, None));
+        queue.clear_previews();
+
+        let now = Instant::now();
+        assert!(!queue.next_ready(now).unwrap().preview);
+        assert!(queue.next_ready(now).is_none());
+    }
+}
