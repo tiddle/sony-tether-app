@@ -1,7 +1,6 @@
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -14,8 +13,8 @@ use eframe::egui;
 
 use crate::review::PhotoView;
 use crate::transfers::{
-    Job, PreviewPolicy, PreviewRefusal, PullOutcome, Queued, RetryCounter, TransferPause,
-    TransferQueue, TransferWatchdog, spawn_transfer_worker,
+    InFlight, Job, PreviewPolicy, PreviewRefusal, PullOutcome, Queued, RetryCounter, TransferPause,
+    TransferQueue, TransferWatchdog, same_file_name, spawn_transfer_worker,
 };
 
 /*
@@ -238,10 +237,8 @@ pub struct TetherApp {
     /// See `crate::transfers`.
     pause: TransferPause,
 
-    /// Copies started but not finished: content id to where it is going.
-    in_flight: HashMap<u64, PathBuf>,
-    /// Small previews in flight, which arrive long before the originals.
-    previews: HashMap<u64, PathBuf>,
+    /// Copies started but not finished. See `crate::transfers`.
+    flights: InFlight,
 
     /// When the shutter was released, kept for timing the transfer. Not cleared, unlike
     /// `shot_at`, because the number is worth having in the log.
@@ -367,8 +364,7 @@ impl TetherApp {
             property_changes: 0,
             last_property_note: None,
             pause: TransferPause::new(),
-            in_flight: HashMap::new(),
-            previews: HashMap::new(),
+            flights: InFlight::new(),
             shot_clock: None,
             transfer: None,
             captures: Vec::new(),
@@ -730,10 +726,10 @@ impl TetherApp {
                 PullOutcome::Started(queued) => {
                     // The row already exists, put there when the shot was queued.
                     if queued.preview {
-                        self.previews.insert(queued.image.handle, queued.dest);
+                        self.flights.start_preview(queued.image.handle, queued.dest);
                     } else {
-                        self.in_flight
-                            .insert(queued.image.handle, queued.dest.clone());
+                        self.flights
+                            .start_original(queued.image.handle, queued.dest.clone());
                     }
                 }
                 PullOutcome::Failed {
@@ -814,15 +810,7 @@ impl TetherApp {
          * A preview, most likely: they are started first and arrive long before the
          * original, so this is the branch that puts a picture on screen within a second.
          */
-        let preview = self
-            .previews
-            .iter()
-            .find(|(_, path)| same_file_name(path, reported_name))
-            .map(|(handle, path)| (*handle, path.clone()));
-
-        if let Some((handle, path)) = preview {
-            self.previews.remove(&handle);
-
+        if let Some((handle, path)) = self.flights.take_preview_matching(reported_name) {
             /*
              * The time only means something if the shutter was fired from here. When the
              * camera's own button took the photograph, there is no moment to measure from,
@@ -878,32 +866,12 @@ impl TetherApp {
             return;
         }
 
-        let expected = self
-            .in_flight
-            .iter()
-            .find(|(_, path)| same_file_name(path, reported_name))
-            .map(|(handle, path)| (*handle, path.clone()));
-
-        /*
-         * Second chance. The camera is free to name the file itself, and if it did, no
-         * amount of name comparison will help — so look at what is actually on disk.
-         * A download that worked but was not recognised is worse than one that failed:
-         * the photograph is there and the app says it is not.
-         */
-        let expected = expected.or_else(|| {
-            self.in_flight
-                .iter()
-                .find(|(_, path)| path.is_file())
-                .map(|(handle, path)| (*handle, path.clone()))
-        });
-
-        let Some((handle, path)) = expected else {
+        let Some((handle, path)) = self.flights.take_original_matching(reported_name) else {
             self.push_log(format!(
                 "{reported_name} finished, but we have no record of asking for it"
             ));
             return;
         };
-        self.in_flight.remove(&handle);
 
         let reported = self
             .captures
@@ -1234,7 +1202,7 @@ impl TetherApp {
                             .to_owned(),
                     );
                     self.info = None;
-                    self.in_flight.clear();
+                    self.flights.clear_originals();
                     self.transfer = None;
                     self.status = Status::Disconnected;
                     self.connecting_since = None;
@@ -2031,45 +1999,9 @@ impl eframe::App for TetherApp {
     }
 }
 
-/// Whether a path we chose and a name the camera reported are the same file.
-///
-/// The SDK answers with the full path it wrote, not the file name it was given:
-///
-/// ```text
-/// C:\Users\windo\...\captures\DSC07401.JPG finished, but we have no record of
-/// asking for it
-/// ```
-///
-/// Comparing the two directly therefore never matches, and the photograph sits in the
-/// folder while the app reports failure. Both separators count as separators, and the
-/// comparison ignores case, because Windows does.
-fn same_file_name(path: &Path, reported: &str) -> bool {
-    let ours = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    let theirs = reported
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
-
-    !ours.is_empty() && ours == theirs
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A path as the app would hold it: built with this platform's separator, because
-    /// `Path::file_name` only splits the separator the platform actually uses.
-    ///
-    /// The first version of these tests wrote `C:\\photos\\captures\\DSC07401.JPG` by hand.
-    /// That passes on Windows and fails on Linux, where the whole string is one file name —
-    /// and since CI ran only the camera crates, nothing noticed.
-    fn ours() -> PathBuf {
-        Path::new("photos").join("captures").join("DSC07401.JPG")
-    }
 
     #[test]
     fn the_small_copy_is_named_after_the_photograph() {
@@ -2158,30 +2090,5 @@ mod tests {
         // shopping list.
         assert!(!fetch_decision(&None, "", false));
         assert!(fetch_decision(&None, "", true));
-    }
-
-    #[test]
-    fn a_reported_full_path_matches_the_file_we_asked_for() {
-        // The camera reports the path it wrote, in its own shape, in either direction of
-        // slash. All three mean the file we asked for.
-        assert!(same_file_name(&ours(), "DSC07401.JPG"));
-        assert!(same_file_name(
-            &ours(),
-            "C:\\photos\\captures\\DSC07401.JPG"
-        ));
-        assert!(same_file_name(&ours(), "/photos/captures/DSC07401.JPG"));
-    }
-
-    #[test]
-    fn the_comparison_ignores_case_because_windows_does() {
-        assert!(same_file_name(&ours(), "dsc07401.jpg"));
-    }
-
-    #[test]
-    fn a_different_photograph_does_not_match() {
-        assert!(!same_file_name(&ours(), "DSC07402.JPG"));
-        assert!(!same_file_name(&ours(), ""));
-        // A name that is only a folder must not match by accident.
-        assert!(!same_file_name(&ours(), "captures\\"));
     }
 }

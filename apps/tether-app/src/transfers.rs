@@ -10,7 +10,7 @@
 //! is the next slice.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -340,9 +340,164 @@ impl TransferWatchdog {
     }
 }
 
+/// Whether a path we chose and a name the camera reported are the same file.
+///
+/// The SDK answers with the full path it wrote, not the file name it was given, so
+/// comparing the two directly never matches and the photograph sits in the folder while the
+/// app reports failure. Both separators count, and the comparison ignores case because
+/// Windows does.
+pub(crate) fn same_file_name(path: &Path, reported: &str) -> bool {
+    let ours = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let theirs = reported
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+
+    !ours.is_empty() && ours == theirs
+}
+
+/// The copies that have been asked for and not yet reported finished.
+#[derive(Default)]
+pub(crate) struct InFlight {
+    previews: HashMap<u64, PathBuf>,
+    originals: HashMap<u64, PathBuf>,
+}
+
+impl InFlight {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn start_preview(&mut self, handle: u64, dest: PathBuf) {
+        self.previews.insert(handle, dest);
+    }
+
+    pub(crate) fn start_original(&mut self, handle: u64, dest: PathBuf) {
+        self.originals.insert(handle, dest);
+    }
+
+    /// The preview whose name matches what the camera reported, taken out of the list.
+    pub(crate) fn take_preview_matching(&mut self, reported: &str) -> Option<(u64, PathBuf)> {
+        take_matching(&mut self.previews, reported)
+    }
+
+    /// The original whose name matches what the camera reported.
+    ///
+    /// When no name matches, the camera may have used a name of its own, so any original
+    /// that is already a file on disk is taken instead. A download that worked but was not
+    /// recognised is worse than one that failed: the photograph is there and the app says it
+    /// is not.
+    pub(crate) fn take_original_matching(&mut self, reported: &str) -> Option<(u64, PathBuf)> {
+        take_matching(&mut self.originals, reported).or_else(|| {
+            let handle = self
+                .originals
+                .iter()
+                .find(|(_, path)| path.is_file())
+                .map(|(handle, _)| *handle)?;
+            self.originals.remove_entry(&handle)
+        })
+    }
+
+    /// Forget the originals. Used when the session ends.
+    pub(crate) fn clear_originals(&mut self) {
+        self.originals.clear();
+    }
+}
+
+fn take_matching(map: &mut HashMap<u64, PathBuf>, reported: &str) -> Option<(u64, PathBuf)> {
+    let handle = map
+        .iter()
+        .find(|(_, path)| same_file_name(path, reported))
+        .map(|(handle, _)| *handle)?;
+    map.remove_entry(&handle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ours() -> PathBuf {
+        Path::new("photos").join("captures").join("DSC07401.JPG")
+    }
+
+    #[test]
+    fn a_reported_full_path_matches_the_file_we_asked_for() {
+        // The camera reports the path it wrote, in its own shape, in either direction of
+        // slash. All three mean the file we asked for.
+        assert!(same_file_name(&ours(), "DSC07401.JPG"));
+        assert!(same_file_name(
+            &ours(),
+            "C:\\photos\\captures\\DSC07401.JPG"
+        ));
+        assert!(same_file_name(&ours(), "/photos/captures/DSC07401.JPG"));
+    }
+
+    #[test]
+    fn the_comparison_ignores_case_because_windows_does() {
+        assert!(same_file_name(&ours(), "dsc07401.jpg"));
+    }
+
+    #[test]
+    fn a_different_photograph_does_not_match() {
+        assert!(!same_file_name(&ours(), "DSC07402.JPG"));
+        assert!(!same_file_name(&ours(), ""));
+        // A name that is only a folder must not match by accident.
+        assert!(!same_file_name(&ours(), "captures\\"));
+    }
+
+    #[test]
+    fn a_finished_preview_is_found_by_the_name_the_camera_reports() {
+        let mut flights = InFlight::new();
+        flights.start_preview(1, PathBuf::from("photos").join("DSC07401-small.jpg"));
+
+        let taken = flights.take_preview_matching("C:\\photos\\DSC07401-small.jpg");
+        assert_eq!(taken.unwrap().0, 1);
+        assert!(
+            flights
+                .take_preview_matching("DSC07401-small.jpg")
+                .is_none(),
+            "taking it removes it"
+        );
+    }
+
+    #[test]
+    fn an_original_named_by_the_camera_is_found_by_its_name() {
+        let mut flights = InFlight::new();
+        flights.start_original(2, PathBuf::from("photos").join("DSC07402.ARW"));
+
+        assert_eq!(flights.take_original_matching("DSC07402.ARW").unwrap().0, 2);
+        assert!(flights.take_original_matching("DSC07402.ARW").is_none());
+    }
+
+    #[test]
+    fn an_original_the_camera_renamed_is_found_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("whatever.jpg");
+        std::fs::write(&path, b"x").unwrap();
+
+        let mut flights = InFlight::new();
+        flights.start_original(3, path);
+
+        // The reported name matches nothing, but the file is there; that is the fallback.
+        let taken = flights.take_original_matching("a-name-we-never-asked-for");
+        assert_eq!(taken.unwrap().0, 3);
+        assert!(
+            flights
+                .take_original_matching("a-name-we-never-asked-for")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_original_that_is_not_on_disk_is_not_taken_by_the_fallback() {
+        let mut flights = InFlight::new();
+        flights.start_original(4, PathBuf::from("nowhere").join("DSC0004.ARW"));
+        assert!(flights.take_original_matching("another-name").is_none());
+    }
 
     #[test]
     fn a_transfer_is_retried_a_few_times_then_left_alone() {
