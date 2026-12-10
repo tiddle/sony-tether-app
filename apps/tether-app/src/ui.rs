@@ -13,6 +13,7 @@ use camera_core::{
 use eframe::egui;
 
 use crate::review::PhotoView;
+use crate::transfers::{Job, PullOutcome, Queued, TransferQueue, spawn_transfer_worker};
 
 /*
  * Shown once, before the app can be used. This is a condition of Sony's SDK
@@ -108,98 +109,6 @@ fn fetch_decision(newest: &Option<String>, captured: &str, baseline_done: bool) 
     }
 }
 
-/// One transfer waiting to be started.
-///
-/// Holds everything a worker needs, because starting a transfer happens on another thread:
-/// what to fetch, where it goes, and whether it is the small copy.
-struct Queued {
-    image: CapturedImage,
-    dest: PathBuf,
-    preview: bool,
-    /// Not before this moment. A first attempt has none, so a shot's preview starts at once;
-    /// a retry waits, so a camera that is busy is not hammered.
-    not_before: Option<std::time::Instant>,
-}
-
-impl Queued {
-    fn ready(&self, now: std::time::Instant) -> bool {
-        self.not_before.map(|at| at <= now).unwrap_or(true)
-    }
-}
-
-/// What a worker thread did with a transfer it was asked to start.
-enum PullOutcome {
-    Started(Queued),
-    Failed {
-        queued: Queued,
-        message: String,
-        /// The SDK code, read in the worker while it is still the last one.
-        code: i32,
-    },
-}
-
-/// One piece of work for the transfer worker.
-enum Job {
-    /// Fetch one capture, the small copy or the original.
-    Transfer(Queued),
-    /// Fetch the camera's own preview of the shot just taken.
-    PostView { size: u64 },
-}
-
-/// The one thread that talks to the camera for copies.
-///
-/// There used to be a thread per transfer, which on a burst is a thread per shot. The
-/// worker runs them in order, which is also the one-transfer-at-a-time rule, and it stops
-/// when the queue is dropped.
-fn spawn_transfer_worker(
-    jobs: Receiver<Job>,
-    outcomes: Sender<PullOutcome>,
-    events: Sender<BackendEvent>,
-) {
-    std::thread::Builder::new()
-        .name("transfer".to_owned())
-        .spawn(move || {
-            while let Ok(job) = jobs.recv() {
-                match job {
-                    Job::Transfer(queued) => {
-                        let result = if queued.preview {
-                            backend_sdk::pull_preview(&queued.image, &queued.dest)
-                        } else {
-                            backend_sdk::pull_content(&queued.image, &queued.dest)
-                        };
-
-                        let outcome = match result {
-                            Ok(()) => PullOutcome::Started(queued),
-                            Err(err) => PullOutcome::Failed {
-                                message: format!(
-                                    "cannot fetch {}{}: {err}",
-                                    queued.image.filename_hint,
-                                    if queued.preview { " (small copy)" } else { "" }
-                                ),
-                                // Read here, while it is still the last one, rather than
-                                // from the app's thread after something else may have failed.
-                                code: backend_sdk::last_sdk_error(),
-                                queued,
-                            },
-                        };
-                        let _ = outcomes.send(outcome);
-                    }
-                    Job::PostView { size } => match backend_sdk::fetch_post_view(size) {
-                        Ok(jpeg) => {
-                            let _ = events.send(BackendEvent::PostViewImage(jpeg));
-                        }
-                        Err(err) => {
-                            let _ = events.send(BackendEvent::Log(format!(
-                                "could not fetch the camera's preview: {err}"
-                            )));
-                        }
-                    },
-                }
-            }
-        })
-        .expect("the transfer worker thread should start");
-}
-
 /// Where the app thinks the connection stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Status {
@@ -287,8 +196,8 @@ pub struct TetherApp {
     /// a preview is the difference between seeing the shot and waiting twenty seconds for it
     /// — and both used to be started the moment a photograph appeared, so a two-shot burst
     /// put four transfers on the wire at once and the camera started refusing.
-    pending_previews: std::collections::VecDeque<Queued>,
-    pending_originals: std::collections::VecDeque<Queued>,
+    /// Copies waiting to be started. Previews go first; see `crate::transfers`.
+    transfers: TransferQueue,
     retry_counts: HashMap<(u64, bool), u32>,
 
     /// The one transfer allowed to be running, and when it started.
@@ -461,8 +370,7 @@ impl TetherApp {
             shot_at: None,
             seen_contents: HashSet::new(),
             last_listing: None,
-            pending_previews: std::collections::VecDeque::new(),
-            pending_originals: std::collections::VecDeque::new(),
+            transfers: TransferQueue::new(),
             retry_counts: HashMap::new(),
             active_transfer: None,
             job_tx,
@@ -724,7 +632,7 @@ impl TetherApp {
         }
 
         if self.previews_available {
-            self.pending_previews.push_back(Queued {
+            self.transfers.push_preview(Queued {
                 dest: small_copy_path(self.session.root(), &image.filename_hint),
                 image: image.clone(),
                 preview: true,
@@ -734,7 +642,7 @@ impl TetherApp {
 
         if self.fetch_originals {
             let dest = camera_core::session::unique_path(self.session.root(), &image.filename_hint);
-            self.pending_originals.push_back(Queued {
+            self.transfers.push_original(Queued {
                 image,
                 dest,
                 preview: false,
@@ -779,9 +687,9 @@ impl TetherApp {
         queued.not_before = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
 
         if preview {
-            self.pending_previews.push_back(queued);
+            self.transfers.push_preview(queued);
         } else {
-            self.pending_originals.push_back(queued);
+            self.transfers.push_original(queued);
         }
     }
 
@@ -828,7 +736,7 @@ impl TetherApp {
         }
 
         self.previews_available = false;
-        self.pending_previews.clear();
+        self.transfers.clear_previews();
 
         // Deliberately said once. It used to be printed on every later refusal, so a burst
         // produced the same paragraph five times and buried everything around it.
@@ -912,27 +820,14 @@ impl TetherApp {
         }
 
         if !self.is_connected() {
-            self.pending_previews.clear();
-            self.pending_originals.clear();
+            self.transfers.clear();
             return;
         }
 
         let now = std::time::Instant::now();
 
-        /*
-         * Previews first, and an original may not jump ahead of a preview that is waiting.
-         *
-         * That is the whole of "previews have priority": not a thread priority, which would
-         * do nothing on a link that is already saturated, but an order.
-         */
-        let next = match self.pending_previews.front() {
-            Some(front) if front.ready(now) => self.pending_previews.pop_front(),
-            Some(_) => None,
-            None => match self.pending_originals.front() {
-                Some(front) if front.ready(now) => self.pending_originals.pop_front(),
-                _ => None,
-            },
-        };
+        // Previews first; the ordering itself is tested in `crate::transfers`.
+        let next = self.transfers.next_ready(now);
 
         let Some(queued) = next else {
             return;
@@ -1315,7 +1210,7 @@ impl TetherApp {
 
         // At the front of its queue: somebody pressed a button, so it goes before whatever
         // else is waiting — but still behind any preview, which is the other rule.
-        self.pending_originals.push_front(Queued {
+        self.transfers.push_original_front(Queued {
             dest: camera_core::session::unique_path(self.session.root(), &image.filename_hint),
             image,
             preview: false,
@@ -1363,8 +1258,7 @@ impl TetherApp {
                     self.preview_refusals = 0;
                     self.transfer_refusals = 0;
                     self.transfers_paused_until = None;
-                    self.pending_previews.clear();
-                    self.pending_originals.clear();
+                    self.transfers.clear();
                     self.retry_counts.clear();
                     self.active_transfer = None;
                     self.said_previews_are_off = false;

@@ -9,6 +9,7 @@
 //! console is gone there is nowhere else for them to go.
 
 mod review;
+mod transfers;
 mod ui;
 
 use std::fmt::Write as _;
