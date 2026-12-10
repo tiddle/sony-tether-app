@@ -9,10 +9,10 @@
 //! flight, how many times a transfer has been retried, and when to pause. Moving that here
 //! is the next slice.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use camera_core::{BackendEvent, CapturedImage};
 
@@ -162,9 +162,261 @@ pub(crate) fn spawn_transfer_worker(
         .expect("the transfer worker thread should start");
 }
 
+/// How many times a transfer is retried before the app gives up on it.
+#[derive(Default)]
+pub(crate) struct RetryCounter {
+    counts: HashMap<(u64, bool), u32>,
+}
+
+impl RetryCounter {
+    /// After this many attempts, the photograph is left on the card and the app says so.
+    pub(crate) const MAX_ATTEMPTS: u32 = 6;
+
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record an attempt. `None` means it is time to give up.
+    pub(crate) fn attempt(&mut self, handle: u64, preview: bool) -> Option<u32> {
+        let count = self.counts.entry((handle, preview)).or_insert(0);
+        *count += 1;
+        (*count <= Self::MAX_ATTEMPTS).then_some(*count)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.counts.clear();
+    }
+}
+
+/// The pause after the camera refuses several transfers in a row.
+///
+/// `GetContentsDataDisable` means "not now": the camera is in a menu, or still writing the
+/// last file. Retrying at once produced a queue that grew faster than it drained and a log
+/// that buried the reason under its own noise.
+pub(crate) struct TransferPause {
+    refusals: u32,
+    until: Option<Instant>,
+}
+
+impl TransferPause {
+    const REFUSALS_BEFORE_PAUSING: u32 = 3;
+    const PAUSE: Duration = Duration::from_secs(10);
+
+    pub(crate) fn new() -> Self {
+        Self {
+            refusals: 0,
+            until: None,
+        }
+    }
+
+    /// A "not now" refusal arrived. True when this one starts the pause.
+    pub(crate) fn note_refusal(&mut self, now: Instant) -> bool {
+        self.refusals += 1;
+        if self.refusals < Self::REFUSALS_BEFORE_PAUSING || self.until.is_some() {
+            return false;
+        }
+        self.until = Some(now + Self::PAUSE);
+        true
+    }
+
+    /// A failure that is not "not now" breaks the streak.
+    pub(crate) fn note_other(&mut self) {
+        self.refusals = 0;
+    }
+
+    pub(crate) fn is_paused(&self, now: Instant) -> bool {
+        self.until.is_some_and(|until| now < until)
+    }
+
+    /// Clear a finished pause. True when it just ended, so the app can say so once.
+    pub(crate) fn take_finished(&mut self, now: Instant) -> bool {
+        if self.until.is_some_and(|until| now >= until) {
+            self.until = None;
+            self.refusals = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.refusals = 0;
+        self.until = None;
+    }
+}
+
+/// What a refused small copy did to the policy.
+pub(crate) enum PreviewRefusal {
+    /// Counted; the app keeps asking.
+    Counted,
+    /// This one reached the threshold, so stop asking for small copies.
+    GiveUp,
+    /// The app had already stopped; nothing new to say.
+    AlreadyOff,
+}
+
+/// Stops the app asking for a small copy a camera will never produce.
+///
+/// One refusal means nothing: the camera is busy. Every photograph being refused means this
+/// body, in this mode, will not produce one, and asking six times per shot for ever wastes
+/// the transfer window and fills the log with a question that has been answered. Reset on
+/// connecting, because another mode may answer differently.
+pub(crate) struct PreviewPolicy {
+    refusals: u32,
+    available: bool,
+}
+
+impl PreviewPolicy {
+    const REFUSALS_BEFORE_GIVING_UP: u32 = 3;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            refusals: 0,
+            available: true,
+        }
+    }
+
+    pub(crate) fn is_available(&self) -> bool {
+        self.available
+    }
+
+    pub(crate) fn note_refusal(&mut self) -> PreviewRefusal {
+        if !self.available {
+            return PreviewRefusal::AlreadyOff;
+        }
+        self.refusals += 1;
+        if self.refusals < Self::REFUSALS_BEFORE_GIVING_UP {
+            return PreviewRefusal::Counted;
+        }
+        self.available = false;
+        PreviewRefusal::GiveUp
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.refusals = 0;
+        self.available = true;
+    }
+}
+
+/// How long a transfer may run before its slot is freed.
+///
+/// A transfer that never reports finishing must not stop the queue for ever; the camera is
+/// not obliged to say, and a stale slot would stall everything behind it.
+#[derive(Default)]
+pub(crate) struct TransferWatchdog {
+    started: Option<Instant>,
+}
+
+impl TransferWatchdog {
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn started(&mut self, now: Instant) {
+        self.started = Some(now);
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.started.is_some()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.started = None;
+    }
+
+    /// True when the transfer has run too long, and the slot has been freed.
+    pub(crate) fn expired(&mut self, now: Instant) -> bool {
+        if self
+            .started
+            .is_some_and(|started| now.duration_since(started) >= Self::TIMEOUT)
+        {
+            self.started = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transfer_is_retried_a_few_times_then_left_alone() {
+        let mut retries = RetryCounter::new();
+        for expected in 1..=RetryCounter::MAX_ATTEMPTS {
+            assert_eq!(retries.attempt(7, true), Some(expected));
+        }
+        assert_eq!(retries.attempt(7, true), None, "the next attempt gives up");
+
+        // Each capture has its own count, and a preview and an original count apart.
+        assert_eq!(retries.attempt(8, true), Some(1));
+        assert_eq!(retries.attempt(7, false), Some(1));
+    }
+
+    #[test]
+    fn three_refusals_in_a_row_pause_the_transfers() {
+        let mut pause = TransferPause::new();
+        let now = Instant::now();
+        assert!(!pause.note_refusal(now));
+        assert!(!pause.note_refusal(now));
+        assert!(pause.note_refusal(now), "the third refusal pauses");
+        assert!(pause.is_paused(now));
+        assert!(!pause.take_finished(now), "the pause is not over yet");
+
+        let later = now + Duration::from_secs(11);
+        assert!(pause.take_finished(later), "the pause ends");
+        assert!(!pause.is_paused(later));
+    }
+
+    #[test]
+    fn a_failure_that_is_not_not_now_breaks_the_streak() {
+        let mut pause = TransferPause::new();
+        let now = Instant::now();
+        pause.note_refusal(now);
+        pause.note_refusal(now);
+        pause.note_other();
+        assert!(!pause.note_refusal(now), "the count started again");
+    }
+
+    #[test]
+    fn a_pause_does_not_extend_itself() {
+        let mut pause = TransferPause::new();
+        let now = Instant::now();
+        pause.note_refusal(now);
+        pause.note_refusal(now);
+        assert!(pause.note_refusal(now));
+        assert!(!pause.note_refusal(now), "already paused");
+    }
+
+    #[test]
+    fn a_camera_that_never_makes_a_small_copy_is_left_alone() {
+        let mut policy = PreviewPolicy::new();
+        assert!(policy.is_available());
+        assert!(matches!(policy.note_refusal(), PreviewRefusal::Counted));
+        assert!(matches!(policy.note_refusal(), PreviewRefusal::Counted));
+        assert!(matches!(policy.note_refusal(), PreviewRefusal::GiveUp));
+        assert!(!policy.is_available());
+        assert!(matches!(policy.note_refusal(), PreviewRefusal::AlreadyOff));
+
+        policy.reset();
+        assert!(policy.is_available(), "a new connection asks again");
+    }
+
+    #[test]
+    fn the_watchdog_frees_a_slot_that_never_reports_back() {
+        let mut watchdog = TransferWatchdog::new();
+        assert!(!watchdog.is_running());
+        let now = Instant::now();
+        watchdog.started(now);
+        assert!(watchdog.is_running());
+        assert!(!watchdog.expired(now));
+        assert!(watchdog.expired(now + Duration::from_secs(31)));
+        assert!(!watchdog.is_running(), "the slot was freed");
+    }
 
     fn queued(name: &str, preview: bool, not_before: Option<Instant>) -> Queued {
         Queued {
