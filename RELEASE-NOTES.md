@@ -1,4 +1,4 @@
-# Sony tether app 0.2.0-beta.11
+# Sony tether app 0.2.0-beta.12
 
 Tether a Sony A7 IV over a USB cable or over Wi-Fi: fire the shutter from the computer,
 fetch each shot as it is taken, and fill the screen with it for whoever is watching.
@@ -6,31 +6,29 @@ fetch each shot as it is taken, and fill the screen with it for whoever is watch
 **Beta.** Verified on a Sony A7 IV, firmware 6.02, over both a cable and Wi-Fi. Live view
 is shelved and the app says so. See `docs/beta.md` for what beta means here.
 
-## What changed since beta.10
+## What changed since beta.11
 
-- **The "File name prefix" box is gone from the Session panel.** It never changed a file
-  name: captures are saved under the camera's own name, and the small copy as
-  `<number>-small.jpg`. `filename_prefix` in `tether.toml` is ignored from now on, and a
-  file that still carries it loads unchanged.
-- **A post-view notification no longer holds up the events behind it.** It could delay
-  the notice that a download had finished by a frame; it no longer does.
-- **Switching the camera's post-view off no longer does camera work on the drawing
-  thread**, which is where a stall would have shown.
-- **A failed request for the camera's own preview logs a clean sentence** instead of a
-  stray backslash.
+- **The zip is named after the release.** `tether-app-0.2.0-beta.12-windows-x86_64.zip`
+  instead of the same `0.2.0` name every beta used, so two downloads can be told apart
+  without opening them.
+- **Transfers run on one worker thread instead of a new thread per shot.** No difference
+  on a single shot; on a burst it avoids creating and destroying a thread for every
+  preview and original.
+- Internal only: unused API was removed from `camera-core`, and the README no longer
+  describes a stub backend that does not exist.
 
-Nothing else in the photographer's path changed.
+Nothing a photographer does has changed.
 
 ## What has not been tested
 
-The two behaviour fixes above are camera-facing and have not been run against a camera
-yet. They compile, pass the tests, and are reviewable, but no machine has exercised them.
-Treat a report about either as the first real evidence. `docs/verification.md` lists
-exactly what has and has not been run on hardware.
+The transfer-worker change is camera-facing and has not been run against a camera since
+it landed. It compiles, passes the tests, and is reviewable, but no machine has exercised
+it. A burst is the thing to try. `docs/verification.md` lists what has and has not been
+run on hardware.
 
 ## Installing
 
-1. Download `tether-app-0.2.0-windows-x86_64.zip` from this release.
+1. Download `tether-app-0.2.0-beta.12-windows-x86_64.zip` from this release.
 2. Unzip it somewhere permanent and keep the folder together. Sony's libraries are loaded
    from beside `tether-app.exe`, so the files must stay together.
 3. Run `tether-app.exe`. **Windows will warn you the first time**, because the app is not
