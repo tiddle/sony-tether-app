@@ -3229,6 +3229,7 @@ dependencies = [
  "camera-core",
  "eframe",
  "image",
+ "tempfile",
 ]
 
 [[package]]
