@@ -4,6 +4,30 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
+## 0.2.0-beta.12 — the package says which build it is
+
+Three things a photographer will not see, except in the file name.
+
+### Changed
+
+- **The release zip is named after the release, not the base version.** Every beta used
+  to publish `tether-app-0.2.0-windows-x86_64.zip`, so two downloads could not be told
+  apart without opening them. It is now, for example,
+  `tether-app-0.2.0-beta.12-windows-x86_64.zip`. A hand build with no tag keeps the old
+  name.
+
+### Fixed
+
+- **Transfers run on one worker thread instead of a new thread per shot.** No difference
+  on a single shot; on a burst it avoids creating and destroying a thread for every
+  preview and every original.
+
+### Notes
+
+- Internal only: three public items that were never produced were removed from
+  `camera-core` (`BackendEvent::Captured` and two `TetherError` variants), and the README
+  no longer describes a stub backend that does not exist.
+
 ## 0.2.0-beta.11 — the prefix box goes, and the queue keeps moving
 
 ### Changed
