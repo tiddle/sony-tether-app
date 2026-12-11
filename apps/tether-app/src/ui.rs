@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use backend_sdk::{SdkBackend, sdk_status};
 use camera_core::{
-    AppConfig, BackendEvent, ButtonState, CameraBackend, CameraCapabilities, CameraInfo,
-    CapturedImage, FeatureSupport, Session,
+    AppConfig, BackendEvent, ButtonState, CameraBackend, CameraCapabilities, CapturedImage,
+    FeatureSupport, Session,
 };
 use eframe::egui;
 
+use crate::connection::{Connection, Status};
 use crate::review::PhotoView;
 use crate::transfers::{
     InFlight, Job, PreviewPolicy, PreviewRefusal, PullOutcome, Queued, RetryCounter, TransferPause,
@@ -111,18 +112,6 @@ fn fetch_decision(newest: &Option<String>, captured: &str, baseline_done: bool) 
     }
 }
 
-/// Where the app thinks the connection stands.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Status {
-    Disconnected,
-    Connecting,
-    /// Connecting is over, the camera has not let go yet. Its own state rather than a
-    /// lie in either direction: the teardown runs on a thread and takes seconds.
-    Disconnecting,
-    Live,
-    Failed(String),
-}
-
 /// One capture the camera reported, plus the file it reached on disk once saved.
 struct CaptureRow {
     image: CapturedImage,
@@ -140,8 +129,7 @@ pub struct TetherApp {
     events_tx: Sender<BackendEvent>,
     events_rx: Receiver<BackendEvent>,
 
-    status: Status,
-    info: Option<CameraInfo>,
+    connection: Connection,
     capabilities: CameraCapabilities,
     /// Why the SDK is unusable, if it is. Shown as a banner so the reason is
     /// never a mystery.
@@ -243,8 +231,6 @@ pub struct TetherApp {
     /// When the shutter was released, kept for timing the transfer. Not cleared, unlike
     /// `shot_at`, because the number is worth having in the log.
     shot_clock: Option<std::time::Instant>,
-    /// When the current connection attempt started, for the status line.
-    connecting_since: Option<std::time::Instant>,
     /// Whether a first, complete listing of the card has been taken. Everything in it
     /// is recorded as already seen and never fetched: "fetch each photograph as it is
     /// taken" means taken, not existing.
@@ -327,8 +313,7 @@ impl TetherApp {
             backend: Box::new(SdkBackend::new()),
             events_tx,
             events_rx,
-            status: Status::Disconnected,
-            info: None,
+            connection: Connection::new(),
             capabilities,
             sdk_problem: None,
             session: Session::new(&root),
@@ -346,7 +331,6 @@ impl TetherApp {
             wireless_password_text: wireless_password,
             full_screen: false,
             show_log: show_log_setting,
-            connecting_since: None,
             baseline_done: false,
             listing_started: None,
             listing_attempts: 0,
@@ -1060,12 +1044,11 @@ impl TetherApp {
     }
 
     fn is_connected(&self) -> bool {
-        matches!(self.status, Status::Live)
+        self.connection.is_connected()
     }
 
     fn connect(&mut self) {
-        self.status = Status::Connecting;
-        self.connecting_since = Some(std::time::Instant::now());
+        self.connection.connecting(std::time::Instant::now());
 
         /*
          * Returns as soon as the attempt has started. The outcome arrives as an event,
@@ -1075,8 +1058,7 @@ impl TetherApp {
             Ok(()) => self.push_log("connect: attempt started".into()),
             Err(err) => {
                 self.push_log(format!("connect could not start: {err}"));
-                self.status = Status::Failed(err.to_string());
-                self.connecting_since = None;
+                self.connection.failed(err.to_string());
             }
         }
     }
@@ -1086,11 +1068,10 @@ impl TetherApp {
         // Disconnected when the camera has actually let go, which is reported by event.
         if let Err(err) = self.backend.disconnect() {
             self.push_log(format!("disconnect failed: {err}"));
-            self.status = Status::Disconnected;
-            self.info = None;
+            self.connection.disconnected();
             return;
         }
-        self.status = Status::Disconnecting;
+        self.connection.disconnecting();
     }
 
     fn shutter(&mut self, state: ButtonState) {
@@ -1157,9 +1138,7 @@ impl TetherApp {
                         info.firmware.as_deref().unwrap_or("unknown"),
                         info.transport
                     ));
-                    self.info = Some(info);
-                    self.status = Status::Live;
-                    self.connecting_since = None;
+                    self.connection.connected(info);
 
                     // The backend tells the camera during the connection, using the folder
                     // it was given before connecting; this is only a reminder in the log.
@@ -1201,11 +1180,9 @@ impl TetherApp {
                          camera's Setup menu"
                             .to_owned(),
                     );
-                    self.info = None;
                     self.flights.clear_originals();
                     self.transfer = None;
-                    self.status = Status::Disconnected;
-                    self.connecting_since = None;
+                    self.connection.disconnected();
                 }
                 BackendEvent::Frame(frame) => {
                     // Nothing starts the poll any more, so this should not arrive. If a
@@ -1297,8 +1274,8 @@ impl TetherApp {
                         jpeg.len()
                     ));
                     let label = self
-                        .info
-                        .as_ref()
+                        .connection
+                        .info()
                         .map(|info| format!("{} — just taken", info.model))
                         .unwrap_or_else(|| "just taken".to_owned());
                     self.photo.show_bytes(label, jpeg);
@@ -1356,15 +1333,14 @@ impl TetherApp {
                 BackendEvent::Log(line) => self.push_log(line),
                 BackendEvent::Error(message) => {
                     self.push_log(format!("error: {message}"));
-                    self.status = Status::Failed(message);
-                    self.connecting_since = None;
+                    self.connection.failed(message);
                 }
             }
         }
     }
 
     fn status_line(&self) -> (String, egui::Color32) {
-        match &self.status {
+        match self.connection.status() {
             Status::Disconnected => ("disconnected".to_owned(), egui::Color32::GRAY),
             Status::Disconnecting => (
                 "disconnecting, the window keeps working".to_owned(),
@@ -1376,12 +1352,12 @@ impl TetherApp {
                  * seconds, and a status line that never changes reads as a hang.
                  */
                 let waited = self
-                    .connecting_since
-                    .map(|start| start.elapsed().as_secs())
+                    .connection
+                    .waited_secs(std::time::Instant::now())
                     .unwrap_or(0);
                 (format!("connecting... ({waited}s)"), egui::Color32::YELLOW)
             }
-            Status::Live => match &self.info {
+            Status::Live => match self.connection.info() {
                 // The transport, not an assumption. It said "over USB" on a Wi-Fi
                 // connection for several releases, because the label was written by hand.
                 Some(info) => (
@@ -1403,7 +1379,10 @@ impl TetherApp {
             let connected = self.is_connected();
             // While either of these is running the camera belongs to another thread, and a
             // second instruction would race the first.
-            let busy = matches!(self.status, Status::Connecting | Status::Disconnecting);
+            let busy = matches!(
+                self.connection.status(),
+                Status::Connecting | Status::Disconnecting
+            );
             if ui
                 .add_enabled(!connected && !busy, egui::Button::new("Connect"))
                 .clicked()
@@ -1493,8 +1472,8 @@ impl TetherApp {
         }
 
         let can_transfer = self
-            .info
-            .as_ref()
+            .connection
+            .info()
             .map(|info| info.supports_transfer)
             .unwrap_or(true);
         ui.add_enabled_ui(can_transfer, |ui| {
@@ -1673,7 +1652,7 @@ impl TetherApp {
         ui.add_space(8.0);
         ui.separator();
         ui.heading("Capabilities");
-        match &self.info {
+        match self.connection.info() {
             None => {
                 ui.label(egui::RichText::new("connect a camera to see its row").weak());
             }
@@ -1749,7 +1728,7 @@ impl TetherApp {
     fn shutter_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let can_shoot = self.is_connected()
-                && self.info.as_ref().is_some_and(|info| {
+                && self.connection.info().is_some_and(|info| {
                     self.capabilities
                         .support(info.id.as_str(), "capture")
                         .allows_ui()
@@ -1824,7 +1803,7 @@ impl TetherApp {
     /// Says out loud why the shutter is greyed out. Silent disabled buttons are a
     /// support ticket waiting to happen.
     fn capture_gate_text(&self) -> String {
-        match &self.info {
+        match self.connection.info() {
             None => "no camera connected".to_owned(),
             Some(info) => {
                 let support = self.capabilities.support(info.id.as_str(), "capture");
