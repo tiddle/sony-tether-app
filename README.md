@@ -222,7 +222,9 @@ win over the file, because scripting and CI need them.
 
 | Path | What it is |
 |---|---|
-| `apps/tether-app` | The egui window. UI only |
+| `apps/tether-app` | The egui window, its modules, and the command line |
+| `apps/tether-app/src/transfers.rs` | The copy queue, its one worker, and the retry/pause/matching rules. No window, so tested without one |
+| `apps/tether-app/src/connection.rs` | The connection state machine. No window, so tested without one |
 | `apps/tether-app/src/review.rs` | The Last capture tab: decode one file, keep it in a texture |
 | `crates/camera-core` | Backend trait, event types, session and filename rules, capability matrix. No vendor code |
 | `crates/backend-sdk` | The only crate that touches Sony's SDK. C++ shim lives in `native/` |
