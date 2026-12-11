@@ -4,6 +4,24 @@ What changed, newest first. Versions follow the release tags. The alpha series i
 summarised rather than listed release by release: there were 36, and most were a single
 fix to the camera connection.
 
+## 0.2.0-beta.13 — the same app, rearranged inside
+
+Nothing a photographer does has changed. This build carries the reorganisation from #9,
+so it is the one to use to confirm that a real shoot behaves exactly as beta.12 did.
+
+### Changed
+
+- Internal only: the copy queue and its rules are in `transfers.rs`, the connection state
+  machine is in `connection.rs`, and the command line is parsed once in `main.rs`. The
+  window code shrank by about 250 lines.
+- **The app's tests went from 10 to 35**, and none of them needs a camera: the ordering,
+  retry, pause, matching and connection rules are now checked with plain inputs.
+
+### Notes
+
+- Behaviour is meant to be identical to beta.12. A burst of shots and an unplug are still
+  the things to try, because those are the paths that were moved.
+
 ## 0.2.0-beta.12 — the package says which build it is
 
 Three things a photographer will not see, except in the file name.
