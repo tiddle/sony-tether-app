@@ -52,13 +52,25 @@ straight to the capture folder, so large transfers do not cross the pipe.
 | SDK backend | Today's `SdkBackend` and `ffi`, unchanged in spirit | `crates/backend-sdk` (inside the helper) |
 | Packager | Copies the helper beside the app and checksums it | `xtask` |
 
-The app should end up depending on `camera-helper`'s client side and **not** on
-`backend-sdk`, so it cannot load the shim even by accident. Two current exceptions have to
-move or be justified:
+The app should end up depending on `backend-helper` and **not** on `backend-sdk`, so it
+cannot load the shim even by accident. That is a larger change than it sounds. This is
+every call the app makes into `backend-sdk` today, and where each has to go:
 
-- `backend_sdk::version()` is only a build tag; move it to a tiny shared place.
-- `--diagnose` calls `backend_sdk::diagnose::report()`, which loads the shim in-process.
-  It should ask the helper instead, or say plainly that it does not.
+| Call site | What it is | Where it goes |
+|---|---|---|
+| `pull_preview`, `pull_content`, `fetch_post_view`, `last_sdk_error` | the transfer path | `PullPreview`, `PullContent`, `FetchPostView` commands |
+| `set_post_view` | preview switching | `SetPostView` command |
+| `remember_download_dir`, `remember_credentials` | process globals | `SetSaveInfo`, `SetCredentials` commands |
+| `SdkBackend` | the in-process backend | `backend-helper` |
+| `shutdown` | release the camera on exit | stop the helper |
+| `version()` | a build tag | a tiny shared place, with no SDK |
+| `sdk_status()` | SDK directory discovery | a shared `loader`, or the helper reports it |
+| `diagnose::report()` | `--diagnose`; loads the shim | ask the helper, or say it runs in-process |
+| `live_view_probe_report()` | `--live-view-test`; loads the shim | the helper, or an in-process exception like `--diagnose` |
+
+The last two load the shim today, so they decide whether the app can drop `backend-sdk`
+entirely or keeps it for the diagnostic commands only. `sdk_status()` only reads the
+directory and the manifest; it never loads Sony's code, but it still pulls the crate in.
 
 ## The protocol
 
@@ -87,7 +99,8 @@ Commands, parent → helper. Each carries a `request` id when it expects a reply
 
 Events, helper → parent, unsolicited, are today's `BackendEvent` plus the request replies:
 `Log`, `Connected`, `Disconnected { reason }`, `ContentsChanged`, `DownloadProgress`,
-`DownloadFinished`, `PostView`, `PostViewImage`, `PropertyChanged`, `Error`.
+`DownloadFinished`, `PostView`, `PostViewImage`, `PropertyChanged`, `Error`. Live view's
+`Frame` is left out; it is shelved.
 
 Two constraints make it work:
 
@@ -96,6 +109,8 @@ Two constraints make it work:
   waiting or a transfer is running.
 - **The helper still serialises into the SDK** with the same single mutex the shim already
   holds. The protocol does not make Sony's library thread-safe.
+- **One writer.** Events come from SDK callback threads and several can fire at once, so
+  the helper serialises frame writes with a single lock, or the pipe interleaves them.
 
 ## Lifecycle
 
@@ -128,6 +143,13 @@ The five-second criterion is really two numbers: detecting the disconnect, and g
 to `Connected`. Detection is immediate (pipe close). Reconnect is spawn + load + init + enum
 + connect; the recorded `RemoteTransfer` connect was 143 ms *after* the SDK was up, so the
 spawn and load are the unknowns. Phase 0 measures this before anything else is committed to.
+
+**Detecting a hang is not the same as detecting a crash.** A pipe close is immediate. A
+helper stuck inside an SDK call is not, and a `Connect` or a transfer is legitimately slow,
+so one timeout cannot cover both. The parent needs a liveness signal that a slow-but-healthy
+call does not trip — a `Ping`/`Pong` on the command loop with long budgets for connect and
+transfers, or a separate tick thread that stops when the SDK lock is held too long. Decide
+this before phase 4.
 
 ## Packaging and CI
 
@@ -207,3 +229,8 @@ spawn and load are the unknowns. Phase 0 measures this before anything else is c
 5. **Should `--diagnose` start the helper**, or keep a deliberately in-process report? It is
    the thing to ask a photographer to run when nothing works, so it should describe the
    whole system, not just the parent.
+6. **Where does SDK discovery live?** `sdk_status` and `loader` are SDK-free in fact but
+   live in `backend-sdk`. Move them to a shared crate, or have the helper discover and
+   report the directory, so the parent has no reason to link the crate at all.
+7. **How does the parent tell a hung helper from a slow one?** See the note under
+   *Failure and recovery*; it needs an answer before the supervision phase.
