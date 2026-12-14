@@ -19,15 +19,19 @@ pub enum Command {
     /// The first frame. The helper answers [`Event::Ready`] or closes.
     Hello { protocol: u32 },
     /// Where captures are written, before connecting.
-    SetSaveInfo { dir: String },
+    SetSaveInfo { request: u64, dir: String },
     /// Wireless credentials, before connecting.
-    SetCredentials { user: String, password: String },
+    SetCredentials {
+        request: u64,
+        user: String,
+        password: String,
+    },
     /// Open a session. Streams `Log`, then `Connected` or `Failed`.
     Connect { request: u64 },
     /// Close the session.
     Disconnect { request: u64 },
     /// Move the shutter button.
-    Shutter { state: ButtonState },
+    Shutter { request: u64, state: ButtonState },
     /// What is on the camera's cards.
     ListContents { request: u64 },
     /// Start a small copy of one capture.
@@ -45,7 +49,7 @@ pub enum Command {
     /// The camera's own preview of the shot just taken.
     FetchPostView { request: u64, size: u64 },
     /// Ask the camera for its own previews of each shot, or stop asking.
-    SetPostView { enable: bool },
+    SetPostView { request: u64, enable: bool },
     /// Every property the camera reports, as JSON.
     Properties { request: u64 },
     /// Liveness. The helper answers [`Event::Pong`].
@@ -169,10 +173,11 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&Command::Shutter {
+                request: 1,
                 state: ButtonState::FullPress
             })
             .unwrap(),
-            "{\"shutter\":{\"state\":\"FullPress\"}}"
+            "{\"shutter\":{\"request\":1,\"state\":\"FullPress\"}}"
         );
     }
 
@@ -181,15 +186,18 @@ mod tests {
         for command in [
             Command::Hello { protocol: 1 },
             Command::SetSaveInfo {
+                request: 6,
                 dir: "D:\\Photos".to_owned(),
             },
             Command::SetCredentials {
+                request: 7,
                 user: "sony".to_owned(),
                 password: "secret".to_owned(),
             },
             Command::Connect { request: 7 },
             Command::Disconnect { request: 8 },
             Command::Shutter {
+                request: 8,
                 state: ButtonState::HalfPress,
             },
             Command::ListContents { request: 9 },
@@ -207,7 +215,10 @@ mod tests {
                 request: 12,
                 size: 4096,
             },
-            Command::SetPostView { enable: false },
+            Command::SetPostView {
+                request: 15,
+                enable: false,
+            },
             Command::Properties { request: 13 },
             Command::Ping { request: 14 },
             Command::Shutdown,
