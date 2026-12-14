@@ -215,22 +215,25 @@ this before phase 4.
 - The packaged zip contains the helper, its checksum is in `SHA256SUMS.txt`, and the smoke
   test passes.
 
-## Open questions for the owner
+## Decisions
 
-1. **A separate binary, or a hidden mode of the same one?** I lean separate: it cannot open
-   a window by accident, it is easy to checksum and sign, and the app cannot call into the
-   SDK at all. The cost is one more file to ship.
-2. **Spawn at startup (hide the latency) or on Connect (no idle process)?** Start on
-   Connect, unless the measurement says otherwise.
-3. **Keep the in-process path permanently as a debug fallback, or delete it once proven?**
-   The project likes one arrangement; a flag that is never used rots.
-4. **JSON frames, or a compact codec from the start?** JSON until it is measured as a
+Settled before any code was written. The first five were the author's leans, confirmed;
+the last two were the owner's call.
+
+1. **A separate binary**, `tether-camera-helper.exe`. It cannot open a window by accident,
+   it is easy to checksum and sign, and the app cannot call into the SDK at all. The cost is
+   one more file to ship.
+2. **Spawn on the first `Connect`.** No idle second process. If phase 0 measures the spawn
+   and SDK load as too slow for the five seconds, revisit.
+3. **Keep the in-process path during development** behind `TETHER_IN_PROCESS=1`, and delete
+   it once the helper is proven.
+4. **JSON frames to start.** A broken frame is readable by eye; switch only if measured as a
    problem.
-5. **Should `--diagnose` start the helper**, or keep a deliberately in-process report? It is
-   the thing to ask a photographer to run when nothing works, so it should describe the
-   whole system, not just the parent.
-6. **Where does SDK discovery live?** `sdk_status` and `loader` are SDK-free in fact but
-   live in `backend-sdk`. Move them to a shared crate, or have the helper discover and
-   report the directory, so the parent has no reason to link the crate at all.
-7. **How does the parent tell a hung helper from a slow one?** See the note under
-   *Failure and recovery*; it needs an answer before the supervision phase.
+5. **`--diagnose` and `--live-view-test` start the helper**, so they describe the whole
+   system rather than just the parent.
+6. **SDK discovery moves to a shared crate.** `loader` and `sdk_status` are SDK-free in fact
+   but live in `backend-sdk`; moving them is what lets the app drop the crate entirely. The
+   parent discovers the directory and passes it to the helper.
+7. **`Ping`/`Pong`.** The parent pings the command loop, and long commands get their own
+   budgets so a slow connect or transfer is not mistaken for a hang. A helper that stops
+   answering is killed and reported.
