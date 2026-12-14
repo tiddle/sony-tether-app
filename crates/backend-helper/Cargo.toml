@@ -1,0 +1,13 @@
+[package]
+name = "backend-helper"
+description = "The app's side of the camera helper: spawn it, talk to it, and survive its death"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+camera-core = { workspace = true }
+camera-ipc = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

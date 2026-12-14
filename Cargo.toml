@@ -1,6 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["apps/tether-app", "crates/camera-core", "crates/camera-ipc", "crates/backend-sdk", "crates/shim-name", "xtask"]
+members = [
+    "apps/tether-app",
+    "crates/camera-core",
+    "crates/camera-ipc",
+    "crates/backend-sdk",
+    "crates/backend-helper",
+    "crates/shim-name",
+    "xtask",
+]
 
 [workspace.package]
 version = "0.2.0"
@@ -12,6 +20,7 @@ rust-version = "1.85"
 camera-core = { path = "crates/camera-core" }
 camera-ipc = { path = "crates/camera-ipc" }
 backend-sdk = { path = "crates/backend-sdk" }
+backend-helper = { path = "crates/backend-helper" }
 shim-name = { path = "crates/shim-name" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
