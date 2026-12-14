@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 /// The body's own identifier, as the camera reports it. For the A7 IV this is
 /// `ILCE-7M4`. The capability matrix is keyed on this, never on marketing names.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CameraId(String);
 
 impl CameraId {
@@ -22,7 +24,7 @@ impl std::fmt::Display for CameraId {
 }
 
 /// How we are talking to the camera.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Transport {
     Usb,
     Network,
@@ -47,7 +49,7 @@ impl std::fmt::Display for Transport {
 }
 
 /// What a connected body told us about itself, and what this session can do with it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CameraInfo {
     pub id: CameraId,
     pub model: String,
@@ -62,7 +64,7 @@ pub struct CameraInfo {
 
 /// Shutter button position. A real camera distinguishes these, and so does the
 /// SDK: half press locks focus and exposure, full press releases the shutter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ButtonState {
     Released,
     HalfPress,
@@ -87,7 +89,7 @@ pub type FrameRef = Arc<LiveViewFrame>;
 ///
 /// `handle` is opaque to the app. It is whatever the backend needs to find the
 /// image again later; see the backend for how it is built.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapturedImage {
     pub handle: u64,
     pub filename_hint: String,

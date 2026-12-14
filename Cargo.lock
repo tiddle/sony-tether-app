@@ -603,6 +603,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera-ipc"
+version = "0.2.0"
+dependencies = [
+ "camera-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cc"
 version = "1.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
