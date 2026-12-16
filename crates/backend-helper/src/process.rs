@@ -49,14 +49,28 @@ pub struct HelperProcess {
 impl HelperProcess {
     /// Spawn the helper. `program` is its binary; `args` are what to start it with.
     pub fn spawn(program: impl AsRef<Path>, args: &[&str]) -> Result<Self, HelperError> {
-        let mut child = ProcessCommand::new(program.as_ref())
+        Self::spawn_with_env(program, args, &[])
+    }
+
+    /// The same, with environment variables set on the child.
+    ///
+    /// The tests use it to point the helper at an SDK directory that cannot exist, so the
+    /// "no SDK" path is deterministic whatever is installed on the machine.
+    pub fn spawn_with_env(
+        program: impl AsRef<Path>,
+        args: &[&str],
+        environment: &[(&str, &str)],
+    ) -> Result<Self, HelperError> {
+        let mut command = ProcessCommand::new(program.as_ref());
+        command
             .args(args)
+            .envs(environment.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // The helper's stderr is the parent's, so a crash message is not swallowed.
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(HelperError::Spawn)?;
+            .stderr(Stdio::inherit());
+
+        let mut child = command.spawn().map_err(HelperError::Spawn)?;
 
         let stdin = child.stdin.take().expect("stdin was piped");
         let stdout = child.stdout.take().expect("stdout was piped");

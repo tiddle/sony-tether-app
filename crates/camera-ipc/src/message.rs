@@ -105,6 +105,8 @@ pub enum Event {
     PropertyChanged,
     /// Something to put in the log.
     Log(String),
+    /// A serious error: the session is over.
+    Error(String),
 }
 
 impl Command {
@@ -273,6 +275,7 @@ mod tests {
             },
             Event::PropertyChanged,
             Event::Log("connected".to_owned()),
+            Event::Error("no camera found".to_owned()),
         ] {
             assert_eq!(event_round_trip(event.clone()), event);
         }

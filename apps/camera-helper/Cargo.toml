@@ -1,0 +1,19 @@
+[package]
+name = "camera-helper"
+description = "The process that owns Sony's Camera Remote SDK and speaks the camera protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "camera-helper"
+path = "src/main.rs"
+
+[dependencies]
+backend-sdk = { workspace = true }
+camera-core = { workspace = true }
+camera-ipc = { workspace = true }
+
+[dev-dependencies]
+backend-helper = { workspace = true }

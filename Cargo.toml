@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "apps/tether-app",
+    "apps/camera-helper",
     "crates/camera-core",
     "crates/camera-ipc",
     "crates/backend-sdk",
