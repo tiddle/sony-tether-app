@@ -613,6 +613,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera-helper"
+version = "0.2.0"
+dependencies = [
+ "backend-helper",
+ "backend-sdk",
+ "camera-core",
+ "camera-ipc",
+]
+
+[[package]]
 name = "camera-ipc"
 version = "0.2.0"
 dependencies = [
