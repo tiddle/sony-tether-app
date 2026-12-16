@@ -5,6 +5,8 @@
 //! the process that owns the SDK — is a separate binary, so a crash inside Sony's code
 //! cannot reach the window.
 
+pub mod backend;
 pub mod process;
 
+pub use backend::HelperBackend;
 pub use process::{FromHelper, HelperError, HelperProcess};
