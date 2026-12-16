@@ -42,7 +42,7 @@ pub enum HelperError {
 pub struct HelperProcess {
     child: Child,
     stdin: ChildStdin,
-    from_helper: Receiver<FromHelper>,
+    from_helper: Option<Receiver<FromHelper>>,
     _reader: JoinHandle<()>,
 }
 
@@ -84,7 +84,7 @@ impl HelperProcess {
         Ok(Self {
             child,
             stdin,
-            from_helper,
+            from_helper: Some(from_helper),
             _reader: reader,
         })
     }
@@ -99,8 +99,18 @@ impl HelperProcess {
     /// Wait for the next thing the helper says, or for it to stop.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<FromHelper, HelperError> {
         self.from_helper
+            .as_ref()
+            .ok_or(HelperError::Timeout)?
             .recv_timeout(timeout)
             .map_err(|_| HelperError::Timeout)
+    }
+
+    /// Hand the event stream to whoever will route it.
+    ///
+    /// After this, [`recv_timeout`](Self::recv_timeout) and [`ping`](Self::ping) have no
+    /// stream to read and fail; the caller's router owns it instead.
+    pub fn take_events(&mut self) -> Option<Receiver<FromHelper>> {
+        self.from_helper.take()
     }
 
     /// The handshake: say hello, and wait for the helper to say it is ready.
@@ -136,6 +146,9 @@ impl HelperProcess {
         if self.send(&Command::Ping { request }).is_err() {
             return false;
         }
+        let Some(receiver) = self.from_helper.as_ref() else {
+            return false;
+        };
 
         let deadline = Instant::now() + timeout;
         loop {
@@ -143,7 +156,7 @@ impl HelperProcess {
             if remaining.is_zero() {
                 return false;
             }
-            match self.from_helper.recv_timeout(remaining) {
+            match receiver.recv_timeout(remaining) {
                 Ok(FromHelper::Event(Event::Pong { request: got })) if got == request => {
                     return true;
                 }
